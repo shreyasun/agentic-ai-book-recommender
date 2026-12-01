@@ -1,0 +1,108 @@
+import React from "react";
+import type { BookCardItem } from "@/types/books";
+
+export const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+
+export const STARTER_PROMPTS = [
+  "Find me a fast-paced sci-fi thriller that hooks you right away",
+  "Recommend something similar to the highest-rated books in my library",
+  "Suggest books outside my Goodreads similar to my 5-star reads",
+  "What unread books are sitting on my to-read shelf right now?",
+];
+
+export function getGoodreadsUrl(book: BookCardItem): string {
+  if (book.goodreads_url && book.goodreads_url.trim()) {
+    return book.goodreads_url.trim();
+  }
+  const query = `${book.title} ${book.author ?? ""}`.trim();
+  return `https://www.goodreads.com/search?q=${encodeURIComponent(query)}`;
+}
+
+export function extractBooksFromResponse(
+  data: Record<string, unknown>,
+  replyText: string
+): BookCardItem[] {
+  const candidates = [
+    data.books,
+    data.recommendations,
+    data.results,
+    data.items,
+  ];
+
+  for (const list of candidates) {
+    if (Array.isArray(list) && list.length > 0) {
+      return list
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === "object")
+        )
+        .map((item, index) => ({
+          id:
+            typeof item.id === "string" || typeof item.id === "number"
+              ? String(item.id)
+              : `book-${index}`,
+          title: String(item.title ?? "Untitled"),
+          author: String(item.author ?? "Unknown Author"),
+          description:
+            typeof item.description === "string" ? item.description : null,
+          thumbnail:
+            typeof item.thumbnail === "string"
+              ? item.thumbnail
+              : typeof item.cover_url === "string"
+              ? item.cover_url
+              : null,
+          preview_link:
+            typeof item.preview_link === "string" ? item.preview_link : null,
+          goodreads_url:
+            typeof item.goodreads_url === "string"
+              ? item.goodreads_url
+              : typeof item.goodreadsUrl === "string"
+              ? item.goodreadsUrl
+              : null,
+          shelf: typeof item.shelf === "string" ? item.shelf : null,
+          rating: typeof item.rating === "number" ? item.rating : null,
+          source: typeof item.source === "string" ? item.source : "global",
+          similarity_score:
+            typeof item.similarity_score === "number"
+              ? item.similarity_score
+              : null,
+        }));
+    }
+  }
+
+  const regex = /\*\*([^*]+)\*\*\s+by\s+([^\n(*]+)/gi;
+  const parsed: BookCardItem[] = [];
+  const seen = new Set<string>();
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(replyText)) !== null) {
+    const title = match[1].trim();
+    const author = match[2].replace(/\*+/g, "").trim();
+    const key = `${title.toLowerCase()}::${author.toLowerCase()}`;
+    if (title && !seen.has(key)) {
+      seen.add(key);
+      parsed.push({
+        id: `parsed-${parsed.length}`,
+        title,
+        author: author || "Unknown Author",
+        source: "global",
+      });
+    }
+  }
+
+  return parsed;
+}
+
+export function renderFormattedText(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={i} className="font-semibold text-stone-950">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}

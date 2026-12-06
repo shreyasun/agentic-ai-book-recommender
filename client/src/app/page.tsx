@@ -47,7 +47,17 @@ export default function HomePage() {
   const [books, setBooks] = useState<BookCardItem[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string>("");
+
+  useEffect(() => {
+    setSessionId(`session_${crypto.randomUUID()}`);
+  }, []);
+
+  function handleNewChat() {
+    setMessages([]);
+    setBooks([]);
+    setSessionId(`session_${crypto.randomUUID()}`);
+  }
 
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -93,6 +103,7 @@ export default function HomePage() {
         body: JSON.stringify({
           prompt: trimmed,
           ...(sessionId ? { session_id: sessionId } : {}),
+          session_id: sessionId || `session_${crypto.randomUUID()}`,
         }),
       });
 

@@ -81,20 +81,18 @@ export function LibrarianChat({
         <div ref={chatEndRef} />
       </div>
 
-      {messages.length <= 1 && (
-        <div className="px-5 pb-3 flex flex-wrap gap-1.5">
-          {STARTER_PROMPTS.map((starter) => (
-            <button
-              key={starter}
-              type="button"
-              onClick={() => onSendPrompt(starter)}
-              className="text-left text-xs px-3 py-1.5 rounded-full border border-stone-200 bg-stone-50 hover:bg-amber-50 hover:border-amber-300 text-stone-700 transition-colors"
-            >
-              {starter}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="px-5 pb-3 flex flex-wrap gap-1.5">
+        {STARTER_PROMPTS.map((starter) => (
+          <button
+            key={starter}
+            type="button"
+            onClick={() => onSendPrompt(starter)}
+            className="text-left text-xs px-3 py-1.5 rounded-full border border-stone-200 bg-stone-50 hover:bg-amber-50 hover:border-amber-300 text-stone-700 transition-colors"
+          >
+            {starter}
+          </button>
+        ))}
+      </div>
 
       <form
         onSubmit={handleSubmit}

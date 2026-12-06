@@ -3,7 +3,7 @@ from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
 from server.main import app
-from server.routers.books import search_google_books
+from server.google_books import search_google_books
 
 
 class TestApiEndpoints(unittest.TestCase):

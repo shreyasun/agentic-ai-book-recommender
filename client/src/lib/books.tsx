@@ -94,15 +94,72 @@ export function extractBooksFromResponse(
 }
 
 export function renderFormattedText(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, i) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return (
-        <strong key={i} className="font-semibold text-stone-950">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    return <React.Fragment key={i}>{part}</React.Fragment>;
-  });
+  const lines = text.split("\n");
+
+  const renderInline = (line: string) => {
+    const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+        return (
+          <strong key={idx} className="font-semibold text-stone-950">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+        return (
+          <em key={idx} className="italic text-stone-700">
+            {part.slice(1, -1)}
+          </em>
+        );
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
+  };
+
+  return (
+    <div className="space-y-1.5">
+      {lines.map((rawLine, i) => {
+        const line = rawLine.trim();
+
+        if (!line) {
+          return <div key={i} className="h-1" />;
+        }
+        if (line === "---") {
+          return <hr key={i} className="border-stone-200 my-2" />;
+        }
+        if (line.startsWith("### ")) {
+          return (
+            <h3
+              key={i}
+              className="text-xs font-semibold uppercase tracking-wide text-amber-900 pt-1"
+            >
+              {renderInline(line.slice(4))}
+            </h3>
+          );
+        }
+        if (/^[-*]\s+/.test(line)) {
+          return (
+            <div key={i} className="flex gap-2 pl-1">
+              <span className="text-amber-800 select-none">•</span>
+              <span className="flex-1">{renderInline(line.replace(/^[-*]\s+/, ""))}</span>
+            </div>
+          );
+        }
+        if (/^\d+\.\s+/.test(line)) {
+          const match = line.match(/^(\d+\.)\s+(.*)$/);
+          return (
+            <div key={i} className="flex gap-2 pl-1">
+              <span className="font-medium text-amber-900 select-none">
+                {match?.[1]}
+              </span>
+              <span className="flex-1">{renderInline(match?.[2] ?? line)}</span>
+            </div>
+          );
+        }
+
+        return <p key={i}>{renderInline(rawLine)}</p>;
+      })}
+    </div>
+  );
 }

@@ -5,3 +5,4 @@ client/node_modules
 __pycache__/
 *.pyc
 client/.next/
+node_modules

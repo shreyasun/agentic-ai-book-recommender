@@ -5,10 +5,9 @@ export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
 
 export const STARTER_PROMPTS = [
-  "Find me a fast-paced sci-fi thriller that hooks you right away",
+  "Find me a fast-paced thriller that hooks you right away",
   "Recommend something similar to the highest-rated books in my library",
   "Suggest books outside my Goodreads similar to my 5-star reads",
-  "What unread books are sitting on my to-read shelf right now?",
 ];
 
 export function getGoodreadsUrl(book: BookCardItem): string {

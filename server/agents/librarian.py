@@ -317,7 +317,7 @@ def search_my_library(
     shelf: str = "all",
     limit: int = 5,
     user_id: str = "default_user",
-    min_similarity: float = 0.30,
+    min_similarity: float = 0.5,
     tool_context: ToolContext = None,
 ) -> dict:
     """Semantically searches the user's Goodreads library using pgvector, or
@@ -455,6 +455,7 @@ def search_my_library(
         db.close()
 
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    import math
     if not vec_a or not vec_b or len(vec_a) != len(vec_b):
         return 0.0
     dot = sum(a * b for a, b in zip(vec_a, vec_b))
@@ -471,7 +472,7 @@ def find_similar_global_books(
     user_id: str = "default_user",
     api_key: Optional[str] = None,
     tool_context: ToolContext = None,
-    min_similarity: float = 0.32,
+    min_similarity: float = 0.5,
 ) -> dict:
     """Searches Google Books, excludes books already in the user's library
     and titles already shown in this session, scores semantic similarity against
@@ -626,6 +627,8 @@ def find_similar_global_books(
         _record_shown_titles(tool_context, candidates)
         return {"query": query, "candidates": candidates}
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         return {"query": query, "candidates": [], "error": f"Global discovery failed: {e}"}
     finally:
         db.close()
@@ -763,15 +766,20 @@ librarian_agent = Agent(
     instruction=(
         "You are a grounded book recommendation assistant. "
         "NEVER invent books from memory—every book you mention MUST come from tool outputs in the current turn. "
-        "1) For general book recommendations, ALWAYS call BOTH search_my_library(query=..., shelf='all', limit=4) "
-        "AND find_similar_global_books(query=..., limit=5). "
-        "2) Recommend 6 to 8 total books when enough matches are available: "
-        "if search_my_library returns matches, include 2 to 4 of them under '**From Your Goodreads Library:**' "
-        "and 4 to 5 books under '**New Discoveries:**'. "
-        "3) If the user specifically asks only about their shelves/TBR, call ONLY search_my_library(limit=8). "
-        "4) If the user specifically asks for books outside their library, call ONLY find_similar_global_books(limit=8). "
-        "5) When updating a shelf or rating, call ONLY update_book_status. "
-        "6) Keep descriptions to 1-2 crisp sentences per book and never repeat books already shown in this session."
+        "1) STRICT CONSTRAINT MATCHING: Respect hard format/genre constraints in the user's prompt "
+        "(e.g., if the user asks for 'nonfiction', NEVER include fiction, sci-fi, historical fiction, or thrillers—even if a tool returned them). "
+        "Drop mismatched tool results instead of rationalizing them. "
+        "2) For general book recommendations, call BOTH search_my_library(query=..., shelf='all', limit=6) "
+        "AND find_similar_global_books(query=..., limit=8). "
+        "3) Recommend 6 to 8 total books when enough matches are available: "
+        "include valid library matches under '**From Your Goodreads Library:**' (0 to 4 books—omit this section completely if 0 library books truly match the user's constraints) "
+        "and fill the rest up to 8 total books from '**New Discoveries:**'. "
+        "4) If the user specifically asks only about their shelves/TBR, call ONLY search_my_library(limit=8). "
+        "5) If the user specifically asks for books outside their library, call ONLY find_similar_global_books(limit=8). "
+        "6) When updating a shelf or rating, call ONLY update_book_status. "
+        "7) Never recommend books on 'read', 'currently-reading', or 'did-not-finish' shelves unless explicitly asked. "
+        "8) Keep descriptions to 1-2 crisp sentences per book and never repeat books already shown in this session."
+        "9) Have a bias towards modern authors / books and popular books"
     ),
     tools=[search_my_library, find_similar_global_books, update_book_status],
 )

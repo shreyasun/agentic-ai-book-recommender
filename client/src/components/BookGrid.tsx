@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { BookOpen, ExternalLink, Sparkles, Star } from "lucide-react";
+import { BookOpen, ExternalLink, Star } from "lucide-react";
 import type { BookCardItem } from "@/types/books";
 
 interface BookGridProps {
@@ -18,7 +18,7 @@ export function BookGrid({ books }: BookGridProps) {
               Recommended Books
             </h2>
             <p className="text-xs text-stone-500">
-              Click any cover to open the book on Goodreads
+              Explore your Goodreads matches and new discoveries
             </p>
           </div>
           {books.length > 0 && (
@@ -42,10 +42,20 @@ export function BookGrid({ books }: BookGridProps) {
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
             {books.map((book, idx) => {
-              const matchPercent =
-                typeof book.similarity_score === "number"
-                  ? Math.round(book.similarity_score * 100)
-                  : null;
+              const isDiscovery =
+                book.source === "global" ||
+                book.source === "curated_catalog" ||
+                !book.shelf;
+
+              const goodreadsUrl =
+                book.goodreads_url ||
+                `https://www.goodreads.com/search?q=${encodeURIComponent(
+                  `${book.title} ${book.author}`
+                )}`;
+
+              const googleBooksUrl = book.preview_link?.includes("books.google.")
+                ? book.preview_link
+                : null;
 
               return (
                 <article
@@ -65,23 +75,24 @@ export function BookGrid({ books }: BookGridProps) {
                       </div>
                     )}
 
-                    {/* Top-left shelf badge */}
-                    {book.shelf && (
-                      <span className="absolute top-2.5 left-2.5 text-[11px] font-medium bg-stone-900/80 text-white backdrop-blur-xs px-2 py-0.5 rounded-md">
+                    {/* Top-left shelf / source badge */}
+                    {book.shelf ? (
+                      <span className="absolute top-2.5 left-2.5 max-w-[62%] truncate text-[11px] font-medium bg-stone-900/80 text-white backdrop-blur-xs px-2 py-0.5 rounded-md">
                         in {book.shelf}
                       </span>
-                    )}
-
-                    {/* Top-right match % badge */}
-                    {matchPercent !== null && (
-                      <span
-                        title={`Similarity score: ${book.similarity_score?.toFixed(4)}`}
-                        className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 text-[11px] font-semibold bg-amber-50/95 text-amber-900 border border-amber-200/90 backdrop-blur-xs px-2 py-0.5 rounded-md shadow-2xs"
-                      >
-                        <Sparkles className="w-3 h-3 text-amber-600" />
-                        {matchPercent}% match
+                    ) : isDiscovery ? (
+                      <span className="absolute top-2.5 left-2.5 text-[11px] font-medium bg-amber-900/85 text-amber-50 backdrop-blur-xs px-2 py-0.5 rounded-md">
+                        New discovery
                       </span>
-                    )}
+                    ) : null}
+
+                    {/* Top-right star rating badge */}
+                    {typeof book.rating === "number" && book.rating > 0 ? (
+                      <span className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 text-[11px] font-semibold bg-amber-50/95 text-amber-900 border border-amber-200/80 backdrop-blur-xs px-2 py-0.5 rounded-md shadow-2xs">
+                        <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                        {book.rating.toFixed(1)}
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
@@ -94,31 +105,29 @@ export function BookGrid({ books }: BookGridProps) {
                       </p>
                     </div>
 
-                    <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
-                      {book.preview_link ? (
+                    <div className="mt-3 pt-2.5 border-t border-stone-200/70 flex flex-col gap-1.5 text-xs font-medium">
+                      <a
+                        href={goodreadsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 text-amber-800 hover:text-amber-950 transition-colors"
+                      >
+                        <span>View on Goodreads</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+
+                      {googleBooksUrl && (
                         <a
-                          href={book.preview_link}
+                          href={googleBooksUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:text-amber-950"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1 text-stone-600 hover:text-stone-900 transition-colors"
                         >
-                          View on Goodreads
-                          <ExternalLink className="w-3 h-3" />
+                          <span>View on Google Books</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
                         </a>
-                      ) : (
-                        <span className="text-[11px] text-stone-400">
-                          No link
-                        </span>
-                      )}
-
-                      {typeof book.rating === "number" && book.rating > 0 && (
-                        <span
-                          title={`Your rating: ${book.rating} / 5`}
-                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-stone-600 bg-stone-100 px-1.5 py-0.5 rounded-md shrink-0"
-                        >
-                          <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
-                          {book.rating}/5
-                        </span>
                       )}
                     </div>
                   </div>

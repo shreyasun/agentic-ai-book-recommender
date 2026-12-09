@@ -1,11 +1,8 @@
 import os
 import re
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
-
 from server import models
 from server.auth import (
     COOKIE_NAME,
@@ -18,6 +15,7 @@ from server.auth import (
     verify_password,
 )
 from server.services import get_db
+from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -27,7 +25,7 @@ EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 class RegisterRequest(BaseModel):
     email: str
     password: str
-    name: Optional[str] = None
+    name: str | None = None
 
 
 class LoginRequest(BaseModel):

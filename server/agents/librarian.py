@@ -2,18 +2,16 @@ import hashlib
 import os
 import random
 import threading
-from typing import Optional
 
 from google.adk.agents import Agent
 from google.adk.models.google_llm import Gemini
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 from pydantic import BaseModel, Field
-from sqlalchemy import func
-
 from server import models
 from server.google_books import search_google_books
 from server.services import SessionLocal, get_gemini_client
+from sqlalchemy import func
 
 
 def _parse_fallback_models() -> list[str]:
@@ -68,7 +66,7 @@ async def run_agent_with_fallback(
     agent: Agent,
 ):
     """Runs an ADK Runner across MODEL_FALLBACKS if a model hits quota/rate limits."""
-    last_error: Optional[Exception] = None
+    last_error: Exception | None = None
     original_model = agent.model
 
     try:
@@ -100,7 +98,7 @@ async def run_agent_with_fallback(
         raise last_error
 
 
-def _resolve_user_id(tool_context: Optional[ToolContext], fallback_user_id: str) -> str:
+def _resolve_user_id(tool_context: ToolContext | None, fallback_user_id: str) -> str:
     """Prefers the authenticated ADK session user_id over model-supplied arguments."""
     if tool_context is not None:
         state = getattr(tool_context, "state", None)
@@ -114,7 +112,7 @@ def _resolve_user_id(tool_context: Optional[ToolContext], fallback_user_id: str)
     return fallback_user_id
 
 
-def _get_shown_titles(tool_context: Optional[ToolContext]) -> set[str]:
+def _get_shown_titles(tool_context: ToolContext | None) -> set[str]:
     if not tool_context:
         return set()
     return {
@@ -124,7 +122,7 @@ def _get_shown_titles(tool_context: Optional[ToolContext]) -> set[str]:
     }
 
 
-def _record_shown_titles(tool_context: Optional[ToolContext], books: list[dict]) -> None:
+def _record_shown_titles(tool_context: ToolContext | None, books: list[dict]) -> None:
     if not tool_context or not books:
         return
     existing = list(tool_context.state.get("shown_titles", []))
@@ -182,7 +180,7 @@ _CandidateBookList.model_rebuild()
 
 
 def _generate_candidate_books(
-    query: str, limit: int = 5, api_key: Optional[str] = None
+    query: str, limit: int = 5, api_key: str | None = None
 ) -> list[dict]:
     """Generates real published book candidates via Gemini when Google Books is throttled (HTTP 429)."""
     client = get_gemini_client(api_key=api_key)
@@ -228,7 +226,7 @@ def _generate_candidate_books(
     return []
 
 
-def _to_https(url: Optional[str]) -> Optional[str]:
+def _to_https(url: str | None) -> str | None:
     if not url:
         return None
     return url.replace("http://", "https://", 1) if url.startswith("http://") else url
@@ -239,7 +237,7 @@ def _get_book_id(title: str, author: str) -> str:
     return hashlib.md5(clean_str.encode("utf-8")).hexdigest()
 
 
-def _embed_text(text_to_embed: str, api_key: Optional[str] = None) -> list[float]:
+def _embed_text(text_to_embed: str, api_key: str | None = None) -> list[float]:
     client = get_gemini_client(api_key=api_key)
     response = client.models.embed_content(
         model="gemini-embedding-001",
@@ -249,7 +247,7 @@ def _embed_text(text_to_embed: str, api_key: Optional[str] = None) -> list[float
     return list(response.embeddings[0].values)
 
 
-def _batch_embed_texts(texts: list[str], api_key: Optional[str] = None) -> list[list[float]]:
+def _batch_embed_texts(texts: list[str], api_key: str | None = None) -> list[list[float]]:
     if not texts:
         return []
     client = get_gemini_client(api_key=api_key)
@@ -261,7 +259,7 @@ def _batch_embed_texts(texts: list[str], api_key: Optional[str] = None) -> list[
     return [list(emb.values) for emb in response.embeddings]
 
 
-def _enrich_library_book(db, book: models.BookRecord) -> dict[str, Optional[str]]:
+def _enrich_library_book(db, book: models.BookRecord) -> dict[str, str | None]:
     """Retrieves thumbnail & preview_link quickly without blocking on per-book API calls."""
     thumb = _to_https(getattr(book, "thumbnail", None))
     preview = _to_https(getattr(book, "preview_link", None))
@@ -299,7 +297,7 @@ def _sql_excluded_shelves() -> list[str]:
     return list(variants)
 
 
-def _normalize_shelf(shelf: Optional[str]) -> str:
+def _normalize_shelf(shelf: str | None) -> str:
     s = (shelf or "").strip().lower()
     if s.startswith("in "):
         s = s[3:].strip()
@@ -320,7 +318,7 @@ def _wants_finished_or_current_shelves(query: str) -> bool:
     )
 
 
-def _should_exclude_shelf(shelf: Optional[str], query: str) -> bool:
+def _should_exclude_shelf(shelf: str | None, query: str) -> bool:
     if _wants_finished_or_current_shelves(query):
         return False
     return _normalize_shelf(shelf) in EXCLUDED_SHELVES
@@ -377,7 +375,7 @@ def search_my_library(
         matches = []
 
         if is_rating_query:
-            def _run_rating_query(target_shelf: str, min_rating: Optional[int]):
+            def _run_rating_query(target_shelf: str, min_rating: int | None):
                 q = db.query(models.BookRecord).filter(
                     models.BookRecord.user_id == user_id,
                     models.BookRecord.rating.isnot(None),
@@ -517,7 +515,7 @@ def find_similar_global_books(
     query: str,
     limit: int = 5,
     user_id: str = "default_user",
-    api_key: Optional[str] = None,
+    api_key: str | None = None,
     tool_context: ToolContext = None,
     min_similarity: float = 0.5,
 ) -> dict:
@@ -697,10 +695,10 @@ def find_similar_global_books(
 
 def update_book_status(
     title: str,
-    shelf: Optional[str] = None,
-    rating: Optional[int] = None,
-    feedback_note: Optional[str] = None,
-    author: Optional[str] = None,
+    shelf: str | None = None,
+    rating: int | None = None,
+    feedback_note: str | None = None,
+    author: str | None = None,
     user_id: str = "default_user",
     tool_context: ToolContext = None,
 ) -> dict:

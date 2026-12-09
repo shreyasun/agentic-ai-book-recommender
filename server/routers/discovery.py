@@ -1,13 +1,13 @@
 import hashlib
-from fastapi import APIRouter, Depends, Query, HTTPException
-from sqlalchemy.orm import Session
-from sqlalchemy import text
-from google.genai import types
 
-from server.services import get_db, get_gemini_client
-from server.google_books import search_google_books
-from server.auth import get_current_user
+from fastapi import APIRouter, Depends, HTTPException, Query
+from google.genai import types
 from server import models
+from server.auth import get_current_user
+from server.google_books import search_google_books
+from server.services import get_db, get_gemini_client
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/api/v1/books", tags=["books"])
 
@@ -46,7 +46,7 @@ def search_library(
             params["shelf_filter"] = shelf_filter
 
         # 3. Use text() with explicit parameter binding to bypass SQLAlchemy core type coercion issues
-        sql = text("""
+        sql = text(f"""
             SELECT id, title, author, shelf, rating, 
                    1 - (embedding <=> CAST(:query_vector AS vector)) AS similarity_score
             FROM books
@@ -55,7 +55,7 @@ def search_library(
               {shelf_clause}
             ORDER BY embedding <=> CAST(:query_vector AS vector)
             LIMIT :limit;
-        """.format(shelf_clause=shelf_clause))
+        """)
 
         results = db.execute(sql, params).fetchall()
         

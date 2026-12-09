@@ -5,20 +5,18 @@ import json
 import os
 import secrets
 import time
-from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.orm import Session
-
 from server import models
 from server.services import get_db
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.orm import Session
 
 COOKIE_NAME = "access_token"
 TOKEN_TTL_SECONDS = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", str(60 * 60 * 24 * 7)))
 
 # Lazily initialized fallback secret for local development when AUTH_SECRET_KEY is unset.
-_EPHEMERAL_DEV_SECRET: Optional[str] = None
+_EPHEMERAL_DEV_SECRET: str | None = None
 _USERS_TABLE_ENSURED = False
 
 
@@ -151,7 +149,7 @@ def decode_access_token(token: str) -> dict:
         ) from exc
 
 
-def extract_token_from_request(request: Request) -> Optional[str]:
+def extract_token_from_request(request: Request) -> str | None:
     auth_header = request.headers.get("Authorization") or ""
     if auth_header.lower().startswith("bearer "):
         token = auth_header[7:].strip()

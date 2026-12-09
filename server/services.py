@@ -1,10 +1,11 @@
 import os
 from functools import lru_cache
+
 from dotenv import load_dotenv
+from google import genai
 from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
-from google import genai
 
 load_dotenv()
 

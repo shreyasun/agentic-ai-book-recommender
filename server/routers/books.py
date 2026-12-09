@@ -5,19 +5,25 @@ import os
 import re
 import threading
 import time
-from typing import Optional
 
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Header,
+    HTTPException,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel
-from sqlalchemy import func
-
 from server import models
+from server.agents.librarian import _to_https
 from server.auth import get_current_user
 from server.google_books import search_google_books
 from server.services import SessionLocal
-
-from server.agents.librarian import _to_https
+from sqlalchemy import func
 
 router = APIRouter(prefix="/api/v1/books", tags=["books"])
 
@@ -88,7 +94,7 @@ def _set_upload_progress(
     processed: int,
     total: int,
     message: str = "",
-    filename: Optional[str] = None,
+    filename: str | None = None,
 ) -> None:
     with UPLOAD_PROGRESS_LOCK:
         prev = UPLOAD_PROGRESS.get(user_id) or {}
@@ -128,7 +134,7 @@ def _get_book_id(title: str, author: str) -> str:
 
 def _resolve_book_description(
     db, title: str, author: str, isbn: str = ""
-) -> tuple[str, Optional[str], Optional[str]]:
+) -> tuple[str, str | None, str | None]:
     """Checks GlobalBookCache first, then falls back to search_google_books."""
     clean_title = title.strip()
     clean_author = author.strip()
@@ -173,7 +179,7 @@ def _resolve_book_description(
 def process_csv_in_background(
     contents: bytes,
     user_id: str = "default_user",
-    api_key: Optional[str] = None,
+    api_key: str | None = None,
 ) -> None:
     """Parses Goodreads CSV, enriches missing descriptions via GlobalBookCache /
     Google Books, batch-embeds records, and updates upload progress.
@@ -350,7 +356,7 @@ async def upload_goodreads_library(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     current_user: models.UserRecord = Depends(get_current_user),
-    x_gemini_api_key: Optional[str] = Header(None, description="User's personal Gemini API Key"),
+    x_gemini_api_key: str | None = Header(None, description="User's personal Gemini API Key"),
 ):
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
@@ -386,10 +392,10 @@ async def upload_goodreads_library(
 class LikeBookRequest(BaseModel):
     title: str
     author: str = "Unknown Author"
-    description: Optional[str] = None
-    thumbnail: Optional[str] = None
-    preview_link: Optional[str] = None
-    shelf: Optional[str] = None
+    description: str | None = None
+    thumbnail: str | None = None
+    preview_link: str | None = None
+    shelf: str | None = None
 
 
 def process_liked_book_in_background(
@@ -397,11 +403,11 @@ def process_liked_book_in_background(
     title: str,
     author: str,
     user_id: str,
-    shelf: Optional[str] = None,
-    description: Optional[str] = None,
-    thumbnail: Optional[str] = None,
-    preview_link: Optional[str] = None,
-    api_key: Optional[str] = None,
+    shelf: str | None = None,
+    description: str | None = None,
+    thumbnail: str | None = None,
+    preview_link: str | None = None,
+    api_key: str | None = None,
 ) -> None:
     """Enriches, upserts, and embeds a liked book into the user's library memory."""
     from server.agents.librarian import _batch_embed_texts
@@ -501,7 +507,7 @@ async def like_book(
     payload: LikeBookRequest,
     background_tasks: BackgroundTasks,
     current_user: models.UserRecord = Depends(get_current_user),
-    x_gemini_api_key: Optional[str] = Header(None, description="User's personal Gemini API Key"),
+    x_gemini_api_key: str | None = Header(None, description="User's personal Gemini API Key"),
 ):
     clean_title = (payload.title or "").strip()
     if not clean_title:

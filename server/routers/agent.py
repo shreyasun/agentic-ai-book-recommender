@@ -1,7 +1,6 @@
 import json
 import os
 from datetime import datetime
-from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
@@ -9,7 +8,6 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 from pydantic import BaseModel
-
 from server import models
 from server.agents.librarian import librarian_agent, run_agent_with_fallback
 from server.auth import get_current_user
@@ -29,7 +27,7 @@ router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
 class AgentChatRequest(BaseModel):
     prompt: str
     user_id: str = "default_user"
-    session_id: Optional[str] = None
+    session_id: str | None = None
 
 
 def _extract_events_data(events) -> tuple[list[str], list[dict], str]:
@@ -42,9 +40,8 @@ def _extract_events_data(events) -> tuple[list[str], list[dict], str]:
         if event.content and event.content.parts:
             for part in event.content.parts:
                 func_call = getattr(part, "function_call", None)
-                if func_call and func_call.name:
-                    if func_call.name not in tools_used:
-                        tools_used.append(func_call.name)
+                if func_call and func_call.name and func_call.name not in tools_used:
+                    tools_used.append(func_call.name)
 
                 func_resp = getattr(part, "function_response", None)
                 if func_resp and isinstance(func_resp.response, dict):
@@ -74,7 +71,7 @@ def _extract_events_data(events) -> tuple[list[str], list[dict], str]:
 async def chat_with_librarian(
     request: AgentChatRequest,
     current_user: models.UserRecord = Depends(get_current_user),
-    x_gemini_api_key: Optional[str] = Header(None, description="Optional personal Gemini API Key"),
+    x_gemini_api_key: str | None = Header(None, description="Optional personal Gemini API Key"),
 ):
     start_time = datetime.now()
     prompt_text = request.prompt.strip()
@@ -142,7 +139,7 @@ async def chat_with_librarian(
 async def chat_with_librarian_stream(
     request: AgentChatRequest,
     current_user: models.UserRecord = Depends(get_current_user),
-    x_gemini_api_key: Optional[str] = Header(None, description="Optional personal Gemini API Key"),
+    x_gemini_api_key: str | None = Header(None, description="Optional personal Gemini API Key"),
 ):
     """Streams the librarian agent response via Server-Sent Events (SSE) with model fallback."""
     prompt_text = request.prompt.strip()

@@ -1,0 +1,8 @@
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+ignore = [
+    "B008",   # FastAPI Depends/Query/File/Header in function parameter defaults
+    "BLE001", # Intentional broad exception handling for API/LLM/DB fallbacks
+]

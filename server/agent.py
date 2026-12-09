@@ -1,11 +1,12 @@
-from typing import Any, Dict, List
+from typing import Any
+
 from google import genai
 from google.genai import types
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 
-def get_query_embedding(query_text: str, api_key: str) -> List[float]:
+def get_query_embedding(query_text: str, api_key: str) -> list[float]:
     client = genai.Client(api_key=api_key)
 
     response = client.models.embed_content(
@@ -22,7 +23,7 @@ def hybrid_search(
     user_id: str,
     api_key: str,
     limit: int = 5,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     query_embedding = get_query_embedding(query_text, api_key)
 
     sql_query = text("""

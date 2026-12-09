@@ -54,12 +54,74 @@ jobs:
           python -m compileall .
 
       - name: Run tests
-        working-directory: server
         env:
+          PYTHONPATH: .
           DATABASE_URL: postgresql://postgres:password@localhost:5432/book_recommender_test
           GEMINI_API_KEY: test-dummy-key
+          AUTH_SECRET_KEY: test-ci-secret-key
+        run: |name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (FastAPI + pgvector)
+    runs-on: ubuntu-latest
+
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: book_recommender_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install backend dependencies
+        working-directory: server
         run: |
-          pytest -v
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest ruff
+
+      - name: Lint and syntax check
+        working-directory: server
+        run: |
+          ruff check .
+          python -m compileall .
+
+      - name: Run tests
+        env:
+          PYTHONPATH: .
+          DATABASE_URL: postgresql://postgres:password@localhost:5432/book_recommender_test
+          GEMINI_API_KEY: test-dummy-key
+          AUTH_SECRET_KEY: test-ci-secret-key
+        run: |
+          python -m unittest discover -s tests -v
 
   frontend:
     name: Frontend (Next.js)
@@ -84,5 +146,31 @@ jobs:
         working-directory: client
         run: |
           npm run lint
+          npx tsc --noEmit
+          npm run build
+          python -m unittest discover -s tests -v
+
+  frontend:
+    name: Frontend (Next.js)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install dependencies
+        working-directory: client
+        run: npm ci
+
+      - name: Typecheck and build
+        working-directory: client
+        run: |
           npx tsc --noEmit
           npm run build

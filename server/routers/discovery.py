@@ -1,5 +1,3 @@
-import os
-import json
 import hashlib
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
@@ -159,7 +157,11 @@ def discover_global_books(
                 {
                     "title": r.title,
                     "author": r.author,
-                    "description": r.description[:200] + "..." if r.description else "",
+                    "description": (
+                        (r.description[:200] + "...")
+                        if r.description and len(r.description) > 200
+                        else (r.description or "")
+                    ),
                     "thumbnail": r.thumbnail,
                     "preview_link": r.preview_link,
                     "similarity_score": round(float(r.similarity_score), 4)

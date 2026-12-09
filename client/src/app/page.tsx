@@ -14,27 +14,27 @@ import { LibrarianChat } from "@/components/LibrarianChat";
 import { BookGrid } from "@/components/BookGrid";
 
 export default function HomePage() {
-    useEffect(() => {
-  let cancelled = false;
+  useEffect(() => {
+    let cancelled = false;
 
-  async function syncInitialUploadStatus() {
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/books/upload/status`);
-      if (!res.ok || cancelled) return;
-      const data: UploadProgressState = await res.json();
-      if (!cancelled && data.status !== "idle") {
-        setUploadProgress(data);
+    async function syncInitialUploadStatus() {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/v1/books/upload/status`);
+        if (!res.ok || cancelled) return;
+        const data: UploadProgressState = await res.json();
+        if (!cancelled && data.status !== "idle") {
+          setUploadProgress(data);
+        }
+      } catch {
+        // Backend may be starting up or unreachable
       }
-    } catch {
-      // Backend may be starting up or unreachable
     }
-  }
 
-  syncInitialUploadStatus();
-  return () => {
-    cancelled = true;
-  };
-}, []);
+    syncInitialUploadStatus();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -102,7 +102,6 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: trimmed,
-          ...(sessionId ? { session_id: sessionId } : {}),
           session_id: sessionId || `session_${crypto.randomUUID()}`,
         }),
       });

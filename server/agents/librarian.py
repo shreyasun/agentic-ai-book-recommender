@@ -778,7 +778,7 @@ librarian_agent = Agent(
         "5) If the user specifically asks for books outside their library, call ONLY find_similar_global_books(limit=8). "
         "6) When updating a shelf or rating, call ONLY update_book_status. "
         "7) Never recommend books on 'read', 'currently-reading', or 'did-not-finish' shelves unless explicitly asked. "
-        "8) Keep descriptions to 1-2 crisp sentences per book and never repeat books already shown in this session."
+        "8) Keep descriptions to 1-2 crisp sentences per book and never repeat books already shown in this session. "
         "9) Have a bias towards modern authors / books and popular books"
     ),
     tools=[search_my_library, find_similar_global_books, update_book_status],

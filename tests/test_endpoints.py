@@ -46,7 +46,7 @@ class TestApiEndpoints(unittest.TestCase):
 
 
 class TestGoogleBooksService(unittest.TestCase):
-    @patch("server.routers.books.requests.get")
+    @patch("server.google_books.requests.get")
     def test_search_google_books_parsing(self, mock_get):
         """Test search_google_books parses volumeInfo into consistent dictionaries."""
         mock_response = MagicMock()
@@ -76,7 +76,7 @@ class TestGoogleBooksService(unittest.TestCase):
         self.assertTrue(book["preview_link"].startswith("https://"))
         self.assertIn("Dark Matter", book["embedding_text"])
 
-    @patch("server.routers.books.requests.get")
+    @patch("server.google_books.requests.get")
     def test_search_google_books_error_handling(self, mock_get):
         """Test search_google_books gracefully returns an empty list on HTTP errors."""
         mock_get.side_effect = Exception("Network timeout")

@@ -1,34 +1,27 @@
-import io
-import time
-import os
-import json
-from typing import Optional
-from fastapi import APIRouter, Depends, Query, HTTPException, UploadFile, File, BackgroundTasks, Header, status
-from sqlalchemy.orm import Session
-from sqlalchemy import text
-import pandas as pd
-from google import genai
-from google.genai import types
-import requests
-import threading
 import csv
-import io
-import time
-from server.services import SessionLocal, get_gemini_client, get_db
-from server import models
 import hashlib
-from server.agents.librarian import _to_https, _batch_embed_texts
+import io
+import os
+import re
+import threading
+import time
+from typing import Optional
+
+import pandas as pd
+from fastapi import APIRouter, BackgroundTasks, File, Header, HTTPException, UploadFile, status
 from sqlalchemy import func
+
+from server import models
 from server.google_books import search_google_books
+from server.services import SessionLocal
+
+from server.agents.librarian import _to_https
 
 router = APIRouter(prefix="/api/v1/books", tags=["books"])
 
 @router.get("/health")
 def health_check():
     return {"status": "healthy"}
-
-
-import re
 
 
 def _clean_goodreads_title(title: str) -> str:
@@ -126,179 +119,9 @@ def get_upload_status(user_id: str = "default_user"):
     }
 
 
-def _set_upload_progress(
-    user_id: str,
-    *,
-    status: str,
-    processed: int,
-    total: int,
-    message: str = "",
-    filename: Optional[str] = None,
-) -> None:
-    with UPLOAD_PROGRESS_LOCK:
-        prev = UPLOAD_PROGRESS.get(user_id) or {}
-        UPLOAD_PROGRESS[user_id] = {
-            "status": status,
-            "filename": filename if filename is not None else prev.get("filename"),
-            "processed": processed,
-            "total": total,
-            "message": message,
-        }
-
-
 def _get_book_id(title: str, author: str) -> str:
     clean_str = f"{title.lower().strip()}_{author.lower().strip()}"
     return hashlib.md5(clean_str.encode("utf-8")).hexdigest()
-
-
-def process_csv_in_background(file_bytes: bytes, user_id: str = "default_user"):
-    db = SessionLocal()
-    client = get_gemini_client()
-
-    try:
-        df = pd.read_csv(io.BytesIO(file_bytes))
-
-        total_rows = len(df)
-        _set_upload_progress(
-            user_id,
-            status="processing",
-            processed=0,
-            total=total_rows,
-            message=f"Processing 0 / {total_rows} books...",
-        )
-
-        print(f"[Info] Processing {len(df)} rows from CSV with 1536-dim constraint...")
-
-        # Snapshot existing csv_import IDs so chat/search still has data during import
-        old_rows = (
-            db.query(models.BookRecord.id)
-            .filter(
-                models.BookRecord.user_id == user_id,
-                models.BookRecord.source == "csv_import",
-            )
-            .all()
-        )
-        old_ids = [row_id for (row_id,) in old_rows]
-
-        seen_books: set[tuple[str, str]] = set()
-
-        for index, row in df.iterrows():
-            completed_count = index + 1
-            _set_upload_progress(
-                user_id,
-                status="processing",
-                processed=completed_count,
-                total=total_rows,
-                message=f"Importing {completed_count} / {total_rows} books...",
-            )
-
-            title = str(row.get("Title", "")).strip()
-            author = str(row.get("Author", "")).strip()
-
-            if not title:
-                continue
-
-            dedupe_key = (title.lower(), author.lower())
-            if dedupe_key in seen_books:
-                continue
-            seen_books.add(dedupe_key)
-
-            if not title:
-                continue
-
-            shelf = str(row.get("Exclusive Shelf", "read")).strip()
-            rating_val = row.get("My Rating", None)
-            clean_rating = (
-                int(rating_val)
-                if pd.notna(rating_val) and int(rating_val) > 0
-                else None
-            )
-
-            isbn13 = _clean_isbn(row.get("ISBN13"))
-            isbn = _clean_isbn(row.get("ISBN"))
-            shelves = (
-                str(row.get("Bookshelves", "")).strip()
-                if pd.notna(row.get("Bookshelves"))
-                else ""
-            )
-            review = (
-                str(row.get("My Review", "")).strip()
-                if pd.notna(row.get("My Review"))
-                else ""
-            )
-
-            gb_meta = _enrich_from_google_books(
-                title, author, isbn13=isbn13, isbn=isbn
-            )
-            thumbnail = gb_meta.get("thumbnail")
-            preview_link = gb_meta.get("preview_link")
-            description = gb_meta.get("description", "")
-            categories = ", ".join(gb_meta.get("categories") or [])
-
-            parts = [
-                f"Title: {title}",
-                f"Author: {author}" if author else "",
-                f"Shelves: {shelves}" if shelves else "",
-                f"Categories: {categories}" if categories else "",
-                f"Description: {description[:800]}" if description else "",
-                f"Review: {review[:400]}" if review else "",
-            ]
-            text_to_embed = ". ".join(p for p in parts if p)
-
-            embedding_vector = None
-            try:
-                response = client.models.embed_content(
-                    model="gemini-embedding-001",
-                    contents=text_to_embed,
-                    config=types.EmbedContentConfig(output_dimensionality=1536),
-                )
-                embedding_vector = response.embeddings[0].values
-            except Exception as emb_err:
-                print(f"[EMBEDDING ERROR] Failed for '{title}': {emb_err}")
-
-            book_record = models.BookRecord(
-                user_id=user_id,
-                title=title,
-                author=author,
-                shelf=shelf,
-                rating=clean_rating,
-                thumbnail=thumbnail,
-                preview_link=preview_link,
-                embedding=embedding_vector,
-                source="csv_import",
-            )
-            db.add(book_record)
-
-            time.sleep(0.7)
-
-            if index > 0 and index % 50 == 0:
-                db.commit()
-                print(f"[Progress] Processed {index} / {len(df)} books...")
-
-        db.commit()
-
-        _set_upload_progress(
-            user_id,
-            status="completed",
-            processed=total_rows,
-            total=total_rows,
-            message=f"Imported {total_rows} books into your library.",
-        )
-
-        # Remove superseded csv_import rows only after new rows are committed
-        if old_ids:
-            db.query(models.BookRecord).filter(
-                models.BookRecord.id.in_(old_ids)
-            ).delete(synchronize_session=False)
-            db.commit()
-
-        print("[Info] CSV ingestion and embedding complete successfully!")
-
-    except Exception as e:
-        db.rollback()
-        print(f"[Error] Failed to ingest CSV: {str(e)}")
-    finally:
-        db.close()
 
 
 def _resolve_book_description(
@@ -527,6 +350,12 @@ async def upload_goodreads_library(
     user_id: str = "default_user",
     x_gemini_api_key: Optional[str] = Header(None, description="User's personal Gemini API Key"),
 ):
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid file format. Please upload a CSV file.",
+        )
+
     _set_upload_progress(
         user_id=user_id,
         status="processing",
@@ -535,12 +364,6 @@ async def upload_goodreads_library(
         message="Starting CSV processing...",
         filename=file.filename,
     )
-
-    if not file.filename or not file.filename.endswith(".csv"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid file format. Please upload a CSV file.",
-        )
 
     contents = await file.read()
     effective_key = x_gemini_api_key or os.getenv("GEMINI_API_KEY")

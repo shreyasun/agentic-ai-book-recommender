@@ -141,12 +141,24 @@ class TestUploadEndpointsAndBackgroundIngestion(unittest.TestCase):
         self.assertEqual(res_capped.json()["percent"], 100)
 
     @patch("server.routers.books.process_csv_in_background")
+    def test_upload_invalid_extension_does_not_set_processing_status(self, mock_bg):
+        res = self.client.post(
+            "/api/v1/books/upload?user_id=bad_user",
+            files={"file": ("notes.txt", b"hello", "text/plain")},
+        )
+        self.assertEqual(res.status_code, 400)
+        mock_bg.assert_not_called()
+
+        status_res = self.client.get("/api/v1/books/upload/status", params={"user_id": "bad_user"})
+        self.assertEqual(status_res.json()["status"], "idle")
+
+    @patch("server.routers.books.process_csv_in_background")
     def test_upload_csv_schedules_background_task_with_header_key(self, mock_bg):
         csv_bytes = b"Title,Author,Exclusive Shelf,My Rating\nDune,Frank Herbert,to-read,5\n"
         res = self.client.post(
             "/api/v1/books/upload?user_id=shreya",
             headers={"X-Gemini-API-Key": "user-header-key"},
-            files={"file": ("library.csv", csv_bytes, "text/csv")},
+            files={"file": ("LIBRARY.CSV", csv_bytes, "text/csv")},
         )
         self.assertEqual(res.status_code, 202)
         self.assertEqual(res.json()["status"], "accepted")

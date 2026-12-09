@@ -148,6 +148,7 @@ class TestDiscoveryRouter(unittest.TestCase):
             cached_record,
         ]
         long_desc = "x" * 250
+        short_desc = "Concise summary."
         mock_db.execute.return_value.fetchall.return_value = [
             SimpleNamespace(
                 title="New Book",
@@ -156,7 +157,15 @@ class TestDiscoveryRouter(unittest.TestCase):
                 thumbnail="https://thumb1",
                 preview_link="https://prev1",
                 similarity_score=0.88888,
-            )
+            ),
+            SimpleNamespace(
+                title="Cached Book",
+                author="Author B",
+                description=short_desc,
+                thumbnail="https://thumb2",
+                preview_link="https://prev2",
+                similarity_score=0.77771,
+            ),
         ]
         app.dependency_overrides[get_db] = lambda: mock_db
 
@@ -167,10 +176,11 @@ class TestDiscoveryRouter(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["source"], "google_books_vector_ranked")
-        self.assertEqual(len(body["results"]), 1)
+        self.assertEqual(len(body["results"]), 2)
         self.assertTrue(body["results"][0]["description"].endswith("..."))
         self.assertEqual(len(body["results"][0]["description"]), 203)
         self.assertEqual(body["results"][0]["similarity_score"], 0.8889)
+        self.assertEqual(body["results"][1]["description"], short_desc)
 
         # Uncached book triggers db.add + db.commit, cached book does not
         mock_db.add.assert_called_once()

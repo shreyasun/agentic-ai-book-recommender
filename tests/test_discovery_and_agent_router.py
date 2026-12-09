@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
 from server import models
+from server.auth import get_current_user
 from server.main import app
 from server.routers import agent as agent_router
 from server.services import get_db
@@ -37,6 +38,14 @@ class TestDiscoveryRouter(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(app)
+
+    def setUp(self):
+        app.dependency_overrides[get_current_user] = lambda: models.UserRecord(
+            id="reader1",
+            email="reader1@example.com",
+            name="Reader 1",
+            password_hash="scrypt$00$00",
+        )
 
     def tearDown(self):
         app.dependency_overrides.clear()
@@ -194,6 +203,17 @@ class TestAgentRouter(unittest.TestCase):
     def setUpClass(cls):
         cls.client = TestClient(app)
 
+    def setUp(self):
+        app.dependency_overrides[get_current_user] = lambda: models.UserRecord(
+            id="reader1",
+            email="reader1@example.com",
+            name="Reader 1",
+            password_hash="scrypt$00$00",
+        )
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
     def test_extract_events_data_deduplicates_tools_and_books(self):
         events = [
             _make_event(func_call_name="search_my_library"),
@@ -237,7 +257,7 @@ class TestAgentRouter(unittest.TestCase):
         self, mock_session_service, mock_run_agent
     ):
         mock_session_service.get_session = AsyncMock(return_value=None)
-        mock_session_service.create_session = AsyncMock(return_value=SimpleNamespace(id="s1"))
+        mock_session_service.create_session = AsyncMock(return_value=SimpleNamespace(id="reader1:s1"))
         mock_run_agent.return_value = (
             [
                 _make_event(func_call_name="search_my_library"),
@@ -252,7 +272,7 @@ class TestAgentRouter(unittest.TestCase):
         res = self.client.post(
             "/api/v1/agent/chat",
             headers={"X-Gemini-API-Key": "test-key"},
-            json={"prompt": "Recommend sci-fi", "user_id": "reader1", "session_id": "s1"},
+            json={"prompt": "Recommend sci-fi", "user_id": "spoofed_user", "session_id": "s1"},
         )
         self.assertEqual(res.status_code, 200)
         body = res.json()
@@ -263,7 +283,12 @@ class TestAgentRouter(unittest.TestCase):
         self.assertEqual(len(body["books"]), 1)
         self.assertEqual(body["reply"], "Try **Dune** by Frank Herbert.")
         self.assertIn("duration_seconds", body)
-        mock_session_service.create_session.assert_awaited_once()
+        mock_session_service.create_session.assert_awaited_once_with(
+            app_name=agent_router.APP_NAME,
+            user_id="reader1",
+            session_id="reader1:s1",
+            state={"user_id": "reader1"},
+        )
 
     @patch("server.routers.agent.run_agent_with_fallback", new_callable=AsyncMock)
     @patch("server.routers.agent.session_service")

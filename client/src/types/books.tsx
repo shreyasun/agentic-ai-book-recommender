@@ -1,3 +1,10 @@
+export interface AuthUser {
+  id: string;
+  email: string;
+  name?: string | null;
+  created_at?: string | null;
+}
+
 export interface BookCardItem {
   id?: string;
   title: string;

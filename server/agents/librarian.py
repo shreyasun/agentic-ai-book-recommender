@@ -100,6 +100,20 @@ async def run_agent_with_fallback(
         raise last_error
 
 
+def _resolve_user_id(tool_context: Optional[ToolContext], fallback_user_id: str) -> str:
+    """Prefers the authenticated ADK session user_id over model-supplied arguments."""
+    if tool_context is not None:
+        state = getattr(tool_context, "state", None)
+        state_uid = state.get("user_id") if state is not None else None
+        if isinstance(state_uid, str) and state_uid.strip():
+            return state_uid.strip()
+        inv_ctx = getattr(tool_context, "_invocation_context", None)
+        inv_uid = getattr(inv_ctx, "user_id", None)
+        if isinstance(inv_uid, str) and inv_uid.strip():
+            return inv_uid.strip()
+    return fallback_user_id
+
+
 def _get_shown_titles(tool_context: Optional[ToolContext]) -> set[str]:
     if not tool_context:
         return set()
@@ -326,6 +340,7 @@ def search_my_library(
     if not query or not query.strip():
         return {"query": query, "matches": [], "error": "Query cannot be empty."}
 
+    user_id = _resolve_user_id(tool_context, user_id)
     db = SessionLocal()
     try:
         excluded_titles = _get_shown_titles(tool_context)
@@ -399,9 +414,41 @@ def search_my_library(
             _record_shown_titles(tool_context, matches)
             return {"query": query, "shelf": shelf, "matches": matches}
 
-        query_embedding = _embed_text(query.strip())
+        query_embedding = None
+        try:
+            query_embedding = _embed_text(query.strip())
+        except Exception as emb_err:
+            print(f"[Warning] Library query embedding failed; using keyword fallback: {emb_err}")
+
         if not query_embedding:
-            return {"query": query, "matches": [], "error": "Failed to generate query embedding."}
+            terms = [t for t in query.strip().split() if len(t) >= 3][:5]
+            q = db.query(models.BookRecord).filter(models.BookRecord.user_id == user_id)
+            if not _wants_finished_or_current_shelves(query):
+                q = q.filter(
+                    func.lower(func.coalesce(models.BookRecord.shelf, "")).notin_(
+                        _sql_excluded_shelves()
+                    )
+                )
+            if shelf and shelf.strip().lower() != "all":
+                q = q.filter(models.BookRecord.shelf.ilike(shelf.strip()))
+            kw_rows = q.order_by(models.BookRecord.rating.desc().nullslast(), models.BookRecord.id.desc()).limit(max(limit * 6, 30)).all()
+
+            scored_kw: list[tuple[int, models.BookRecord]] = []
+            for book in kw_rows:
+                title = (book.title or "").strip()
+                if not title or title.lower() in excluded_titles or _should_exclude_shelf(book.shelf, query):
+                    continue
+                haystack = f"{title} {book.author or ''} {getattr(book, 'description', '') or ''}".lower()
+                hits = sum(1 for term in terms if term.lower() in haystack)
+                scored_kw.append((hits, book))
+
+            scored_kw.sort(key=lambda pair: (pair[0], pair[1].rating or 0), reverse=True)
+            for hits, book in scored_kw[:limit]:
+                fallback_score = 0.7 if hits > 0 else 0.5
+                matches.append(_format_book(book, fallback_score))
+
+            _record_shown_titles(tool_context, matches)
+            return {"query": query, "shelf": shelf, "matches": matches}
 
         fetch_limit = max(limit * 4, 20)
         similarity_expr = 1 - models.BookRecord.embedding.cosine_distance(query_embedding)
@@ -481,6 +528,7 @@ def find_similar_global_books(
     if not query or not query.strip():
         return {"query": query, "candidates": [], "error": "Query cannot be empty."}
 
+    user_id = _resolve_user_id(tool_context, user_id)
     db = SessionLocal()
     try:
         effective_key = api_key or os.getenv("GEMINI_API_KEY")
@@ -534,8 +582,14 @@ def find_similar_global_books(
         quality_pool = [b for b in book_map.values() if (b.get("description") or "").strip()]
         pool = quality_pool if len(quality_pool) >= limit else list(book_map.values())
 
-        query_embedding = _embed_text(query.strip(), api_key=effective_key)
+        query_embedding = None
+        try:
+            query_embedding = _embed_text(query.strip(), api_key=effective_key)
+        except Exception as emb_err:
+            print(f"[Warning] Global query embedding failed; using unranked fallback: {emb_err}")
+
         scored_pool: list[tuple[float, dict]] = []
+        selected_with_scores: list[tuple[float, dict]] = []
 
         if query_embedding:
             candidate_texts = []
@@ -550,31 +604,38 @@ def find_similar_global_books(
                 )
                 candidate_texts.append(text)
 
-            embeddings = _batch_embed_texts(candidate_texts, api_key=effective_key)
-            for b, emb in zip(pool, embeddings):
-                sim = _cosine_similarity(query_embedding, emb) if emb else 0.0
-                scored_pool.append((sim, b))
+            embeddings: list[list[float]] = []
+            try:
+                embeddings = _batch_embed_texts(candidate_texts, api_key=effective_key)
+            except Exception as batch_err:
+                print(f"[Warning] Global batch embedding failed; using unranked fallback: {batch_err}")
 
-            scored_pool.sort(key=lambda pair: pair[0], reverse=True)
-            above_threshold = [pair for pair in scored_pool if pair[0] >= min_similarity]
+            if embeddings:
+                for b, emb in zip(pool, embeddings):
+                    sim = _cosine_similarity(query_embedding, emb) if emb else 0.0
+                    scored_pool.append((sim, b))
 
-            # Use thresholded matches if enough pass; otherwise fall back to top-scored candidates
-            ranked_pairs = above_threshold if above_threshold else scored_pool[: max(limit * 2, 10)]
+                scored_pool.sort(key=lambda pair: pair[0], reverse=True)
+                above_threshold = [pair for pair in scored_pool if pair[0] >= min_similarity]
 
-            # Light tie-break jitter only among candidates within 0.02 similarity at the top
-            top_slice = ranked_pairs[: max(limit * 2, 10)]
-            if len(top_slice) > 1:
-                best_sim = top_slice[0][0]
-                near_ties = [p for p in top_slice if (best_sim - p[0]) <= 0.02]
-                rest = [p for p in top_slice if (best_sim - p[0]) > 0.02]
-                random.shuffle(near_ties)
-                ordered_pairs = near_ties + rest
-            else:
-                ordered_pairs = top_slice
+                # Use thresholded matches if enough pass; otherwise fall back to top-scored candidates
+                ranked_pairs = above_threshold if above_threshold else scored_pool[: max(limit * 2, 10)]
 
-            selected_with_scores = ordered_pairs[:limit]
-        else:
-            # Fallback if embedding failed
+                # Light tie-break jitter only among candidates within 0.02 similarity at the top
+                top_slice = ranked_pairs[: max(limit * 2, 10)]
+                if len(top_slice) > 1:
+                    best_sim = top_slice[0][0]
+                    near_ties = [p for p in top_slice if (best_sim - p[0]) <= 0.02]
+                    rest = [p for p in top_slice if (best_sim - p[0]) > 0.02]
+                    random.shuffle(near_ties)
+                    ordered_pairs = near_ties + rest
+                else:
+                    ordered_pairs = top_slice
+
+                selected_with_scores = ordered_pairs[:limit]
+
+        if not selected_with_scores:
+            # Fallback if embedding failed or was rate-limited
             top_window = pool[: max(limit * 2, 10)]
             random.shuffle(top_window)
             selected_with_scores = [(0.0, b) for b in top_window[:limit]]
@@ -641,6 +702,7 @@ def update_book_status(
     feedback_note: Optional[str] = None,
     author: Optional[str] = None,
     user_id: str = "default_user",
+    tool_context: ToolContext = None,
 ) -> dict:
     """Updates a user's book shelf/rating in the database or records taste feedback."""
     if not title or not title.strip():
@@ -649,6 +711,7 @@ def update_book_status(
     if rating is not None and not (1 <= rating <= 5):
         return {"updated": False, "error": "Rating must be between 1 and 5."}
 
+    user_id = _resolve_user_id(tool_context, user_id)
     clean_title = title.strip()
     db = SessionLocal()
 

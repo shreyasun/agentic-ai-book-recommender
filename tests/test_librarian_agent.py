@@ -257,6 +257,43 @@ class TestSearchMyLibraryTool(unittest.TestCase):
         self.assertEqual(ctx.state["shown_titles"], ["The Martian"])
         mock_db.close.assert_called_once()
 
+    @patch("server.agents.librarian._embed_text", side_effect=RuntimeError("429 RESOURCE_EXHAUSTED"))
+    @patch("server.agents.librarian.SessionLocal")
+    def test_vector_query_falls_back_to_keyword_search_on_embedding_quota_error(
+        self, mock_session_local, _mock_embed
+    ):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+
+        thriller = SimpleNamespace(
+            id=11,
+            title="Fast Thriller",
+            author="Jane Doe",
+            shelf="to-read",
+            rating=5,
+            description="A fast-paced psychological thriller.",
+            thumbnail="https://t11",
+            preview_link="https://p11",
+        )
+        other = SimpleNamespace(
+            id=12,
+            title="Gardening Guide",
+            author="Bob Smith",
+            shelf="to-read",
+            rating=3,
+            description="Growing tomatoes.",
+            thumbnail="https://t12",
+            preview_link="https://p12",
+        )
+        query_chain = mock_db.query.return_value.filter.return_value
+        query_chain.filter.return_value = query_chain
+        query_chain.order_by.return_value.limit.return_value.all.return_value = [other, thriller]
+
+        res = librarian.search_my_library("fast thriller", limit=2)
+        self.assertNotIn("error", res)
+        self.assertEqual([m["title"] for m in res["matches"]], ["Fast Thriller", "Gardening Guide"])
+        self.assertEqual(res["matches"][0]["similarity_score"], 0.7)
+
 
 class TestFindSimilarGlobalBooksTool(unittest.TestCase):
     def test_empty_query_returns_error(self):
@@ -326,6 +363,39 @@ class TestFindSimilarGlobalBooksTool(unittest.TestCase):
         self.assertIn("Fresh Pick", ctx.state["shown_titles"])
         self.assertIn("Cached Pick", ctx.state["shown_titles"])
         mock_db.close.assert_called_once()
+
+    @patch("server.agents.librarian._async_persist_cache")
+    @patch("server.agents.librarian._embed_text", side_effect=RuntimeError("429 RESOURCE_EXHAUSTED"))
+    @patch(
+        "server.agents.librarian.search_google_books",
+        return_value=[
+            {"title": "The Silent Patient", "author": "Alex Michaelides", "description": "Psychological thriller."},
+            {"title": "Gone Girl", "author": "Gillian Flynn", "description": "Fast-paced mystery."},
+        ],
+    )
+    @patch("server.agents.librarian.SessionLocal")
+    def test_global_search_falls_back_to_unranked_pool_on_embedding_quota_error(
+        self, mock_session_local, _mock_gb, _mock_embed, _mock_persist
+    ):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+
+        book_query = MagicMock()
+        book_query.filter.return_value.all.return_value = []
+        cache_query = MagicMock()
+        cache_query.filter.return_value.all.return_value = []
+
+        def query_side_effect(*entities):
+            if entities[0] is models.GlobalBookCache:
+                return cache_query
+            return book_query
+
+        mock_db.query.side_effect = query_side_effect
+
+        res = librarian.find_similar_global_books("fast-paced thriller", limit=2)
+        self.assertNotIn("error", res)
+        self.assertEqual(len(res["candidates"]), 2)
+        self.assertEqual({c["title"] for c in res["candidates"]}, {"The Silent Patient", "Gone Girl"})
 
 
 class TestUpdateBookStatusTool(unittest.TestCase):

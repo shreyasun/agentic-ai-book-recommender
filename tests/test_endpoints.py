@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
+from server import models
+from server.auth import get_current_user
 from server.main import app
 from server.google_books import search_google_books
 
@@ -10,6 +12,17 @@ class TestApiEndpoints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(app)
+
+    def setUp(self):
+        app.dependency_overrides[get_current_user] = lambda: models.UserRecord(
+            id="test-user-1",
+            email="reader@example.com",
+            name="Reader",
+            password_hash="scrypt$00$00",
+        )
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
 
     def test_root_endpoint(self):
         """Verify the health / welcome root endpoint."""

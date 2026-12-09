@@ -1,75 +1,192 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { BookOpen, ExternalLink, User, Upload } from "lucide-react";
+import React, { useState, useEffect, useCallback } from "react";
+import { BookOpen, ExternalLink, User, Upload, LogOut, Loader2 } from "lucide-react";
 import type {
+  AuthUser,
   BookCardItem,
   ChatMessage,
   UploadProgressState,
 } from "@/types/books";
-import { API_BASE_URL, extractBooksFromResponse } from "@/lib/books";
+import {
+  authFetch,
+  extractBooksFromResponse,
+  setStoredAuthToken,
+} from "@/lib/books";
+import { AuthScreen } from "@/components/AuthScreen";
 import { UploadProgressBadge } from "@/components/UploadProgressBadge";
 import { GoodreadsUploadModal } from "@/components/GoodreadsUploadModal";
 import { LibrarianChat } from "@/components/LibrarianChat";
-import { BookGrid } from "@/components/BookGrid";
+import { BookGrid, getBookLikeKey } from "@/components/BookGrid";
+
+const WELCOME_MESSAGE: ChatMessage = {
+  id: "welcome",
+  role: "assistant",
+  content:
+    "Ask for book recommendations, search your Goodreads shelves, or update a book's reading status. Recommended picks will show up in the grid on the right.",
+};
 
 export default function HomePage() {
-  useEffect(() => {
-    let cancelled = false;
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
 
-    async function syncInitialUploadStatus() {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/v1/books/upload/status`);
-        if (!res.ok || cancelled) return;
-        const data: UploadProgressState = await res.json();
-        if (!cancelled && data.status !== "idle") {
-          setUploadProgress(data);
-        }
-      } catch {
-        // Backend may be starting up or unreachable
-      }
-    }
-
-    syncInitialUploadStatus();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      content:
-        "Ask for book recommendations, search your Goodreads shelves, or update a book's reading status. Recommended picks will show up in the grid on the right.",
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
   const [books, setBooks] = useState<BookCardItem[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [sessionId, setSessionId] = useState<string>("");
 
-  useEffect(() => {
-    setSessionId(`session_${crypto.randomUUID()}`);
-  }, []);
-
-  function handleNewChat() {
-    setMessages([]);
-    setBooks([]);
-    setSessionId(`session_${crypto.randomUUID()}`);
-  }
-
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] =
     useState<UploadProgressState | null>(null);
+  const [likedBooks, setLikedBooks] = useState<Record<string, string>>({});
+  const [likeNotice, setLikeNotice] = useState<string | null>(null);
+
+  const syncUploadStatus = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/v1/books/upload/status");
+      if (!res.ok) return;
+      const data: UploadProgressState = await res.json();
+      if (data.status !== "idle") {
+        setUploadProgress(data);
+      }
+    } catch {
+      // Backend may be starting up or unreachable
+    }
+  }, []);
 
   useEffect(() => {
-    if (uploadProgress?.status !== "processing") return;
+    setSessionId(`session_${crypto.randomUUID()}`);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function checkSession() {
+      try {
+        const res = await authFetch("/api/v1/auth/me");
+        if (!res.ok) {
+          if (res.status === 401) {
+            setStoredAuthToken(null);
+          }
+          if (!cancelled) setAuthUser(null);
+          return;
+        }
+        const data = await res.json();
+        if (!cancelled && data?.user) {
+          setAuthUser(data.user as AuthUser);
+        }
+      } catch {
+        if (!cancelled) setAuthUser(null);
+      } finally {
+        if (!cancelled) setIsCheckingAuth(false);
+      }
+    }
+
+    checkSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authUser) {
+      syncUploadStatus();
+    }
+  }, [authUser, syncUploadStatus]);
+
+  async function handleLogout() {
+    try {
+      await authFetch("/api/v1/auth/logout", { method: "POST" });
+    } catch {
+      // Clear local session state even if network call fails
+    }
+    setStoredAuthToken(null);
+    setAuthUser(null);
+    setMessages([WELCOME_MESSAGE]);
+    setBooks([]);
+    setUploadProgress(null);
+    setLikedBooks({});
+    setLikeNotice(null);
+    setSessionId(`session_${crypto.randomUUID()}`);
+  }
+
+  async function handleLikeBook(book: BookCardItem) {
+    const key = getBookLikeKey(book);
+    if (likedBooks[key]) return;
+
+    const optimisticShelf = book.shelf || "to-read";
+    setLikedBooks((prev) => ({ ...prev, [key]: optimisticShelf }));
+    setLikeNotice(
+      book.shelf
+        ? `Adding "${book.title}" (on your '${book.shelf}' shelf) to your AI taste memory...`
+        : `Saving "${book.title}" to your 'to-read' library & AI memory in the background...`
+    );
+
+    try {
+      const response = await authFetch("/api/v1/books/like", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: book.title,
+          author: book.author || "Unknown Author",
+          description: book.description ?? null,
+          thumbnail: book.thumbnail ?? null,
+          preview_link: book.preview_link ?? null,
+          shelf: book.shelf ?? null,
+        }),
+      });
+
+      if (response.status === 401) {
+        setStoredAuthToken(null);
+        setAuthUser(null);
+        return;
+      }
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          typeof data?.detail === "string"
+            ? data.detail
+            : `Failed to save book (${response.status})`
+        );
+      }
+
+      const confirmedShelf =
+        typeof data?.shelf === "string" && data.shelf
+          ? data.shelf
+          : optimisticShelf;
+      setLikedBooks((prev) => ({ ...prev, [key]: confirmedShelf }));
+      if (typeof data?.message === "string" && data.message) {
+        setLikeNotice(data.message);
+      }
+    } catch (err) {
+      setLikedBooks((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setLikeNotice(
+        err instanceof Error
+          ? `Could not save book to memory: ${err.message}`
+          : "Could not save book to memory."
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (!authUser || uploadProgress?.status !== "processing") return;
 
     const interval = setInterval(async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/api/v1/books/upload/status`);
+        const res = await authFetch("/api/v1/books/upload/status");
+        if (res.status === 401) {
+          clearInterval(interval);
+          setStoredAuthToken(null);
+          setAuthUser(null);
+          return;
+        }
         if (!res.ok) return;
         const data: UploadProgressState = await res.json();
         setUploadProgress(data);
@@ -83,7 +200,7 @@ export default function HomePage() {
     }, 1500);
 
     return () => clearInterval(interval);
-  }, [uploadProgress?.status]);
+  }, [authUser, uploadProgress?.status]);
 
   async function sendPrompt(promptText: string) {
     const trimmed = promptText.trim();
@@ -97,7 +214,7 @@ export default function HomePage() {
     setIsLoading(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/v1/agent/chat`, {
+      const response = await authFetch("/api/v1/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -105,6 +222,12 @@ export default function HomePage() {
           session_id: sessionId || `session_${crypto.randomUUID()}`,
         }),
       });
+
+      if (response.status === 401) {
+        setStoredAuthToken(null);
+        setAuthUser(null);
+        return;
+      }
 
       const data = await response.json();
       if (!response.ok) {
@@ -179,10 +302,16 @@ export default function HomePage() {
       const formData = new FormData();
       formData.append("file", file);
 
-      const response = await fetch(`${API_BASE_URL}/api/v1/books/upload`, {
+      const response = await authFetch("/api/v1/books/upload", {
         method: "POST",
         body: formData,
       });
+
+      if (response.status === 401) {
+        setStoredAuthToken(null);
+        setAuthUser(null);
+        return;
+      }
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -219,6 +348,28 @@ export default function HomePage() {
     } finally {
       setIsUploading(false);
     }
+  }
+
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-stone-50 text-stone-600 text-sm gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-amber-800" />
+        <span>Checking session...</span>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthScreen
+        onAuthenticated={(user) => {
+          setAuthUser(user);
+          setMessages([WELCOME_MESSAGE]);
+          setBooks([]);
+          setSessionId(`session_${crypto.randomUUID()}`);
+        }}
+      />
+    );
   }
 
   return (
@@ -262,11 +413,26 @@ export default function HomePage() {
             <span>Upload Goodreads</span>
           </button>
 
-          <div
-            className="w-9 h-9 rounded-full border border-stone-300 bg-stone-100 flex items-center justify-center text-stone-600"
-            title="Reader Profile"
-          >
-            <User className="w-4 h-4" />
+          <div className="flex items-center gap-2 pl-1">
+            <div
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-stone-100 border border-stone-200 px-2.5 py-1.5 text-xs text-stone-700"
+              title={authUser.email}
+            >
+              <User className="w-3.5 h-3.5 text-amber-900" />
+              <span className="max-w-[140px] truncate">
+                {authUser.name || authUser.email}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 px-2.5 py-1.5 text-xs font-medium text-stone-700 transition-colors"
+              title="Sign out"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign out</span>
+            </button>
           </div>
         </div>
       </header>
@@ -283,7 +449,12 @@ export default function HomePage() {
         </div>
 
         <div className="lg:col-span-7 min-w-0 flex flex-col">
-            <BookGrid books={books} />
+            <BookGrid
+              books={books}
+              likedBooks={likedBooks}
+              likeNotice={likeNotice}
+              onLikeBook={handleLikeBook}
+            />
         </div>
       </main>
 

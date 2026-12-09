@@ -8,10 +8,12 @@ import time
 from typing import Optional
 
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, File, Header, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, UploadFile, status
+from pydantic import BaseModel
 from sqlalchemy import func
 
 from server import models
+from server.auth import get_current_user
 from server.google_books import search_google_books
 from server.services import SessionLocal
 
@@ -100,9 +102,9 @@ def _set_upload_progress(
 
 
 @router.get("/upload/status")
-def get_upload_status(user_id: str = "default_user"):
+def get_upload_status(current_user: models.UserRecord = Depends(get_current_user)):
     with UPLOAD_PROGRESS_LOCK:
-        state = UPLOAD_PROGRESS.get(user_id)
+        state = UPLOAD_PROGRESS.get(current_user.id)
     if not state:
         return {"status": "idle", "processed": 0, "total": 0, "percent": 0}
 
@@ -347,7 +349,7 @@ def process_csv_in_background(
 async def upload_goodreads_library(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    user_id: str = "default_user",
+    current_user: models.UserRecord = Depends(get_current_user),
     x_gemini_api_key: Optional[str] = Header(None, description="User's personal Gemini API Key"),
 ):
     if not file.filename or not file.filename.lower().endswith(".csv"):
@@ -356,6 +358,7 @@ async def upload_goodreads_library(
             detail="Invalid file format. Please upload a CSV file.",
         )
 
+    user_id = current_user.id
     _set_upload_progress(
         user_id=user_id,
         status="processing",
@@ -377,4 +380,177 @@ async def upload_goodreads_library(
     return {
         "status": "accepted",
         "message": f"File '{file.filename}' accepted for processing in the background.",
+    }
+
+
+class LikeBookRequest(BaseModel):
+    title: str
+    author: str = "Unknown Author"
+    description: Optional[str] = None
+    thumbnail: Optional[str] = None
+    preview_link: Optional[str] = None
+    shelf: Optional[str] = None
+
+
+def process_liked_book_in_background(
+    *,
+    title: str,
+    author: str,
+    user_id: str,
+    shelf: Optional[str] = None,
+    description: Optional[str] = None,
+    thumbnail: Optional[str] = None,
+    preview_link: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> None:
+    """Enriches, upserts, and embeds a liked book into the user's library memory."""
+    from server.agents.librarian import _batch_embed_texts
+
+    clean_title = title.strip()
+    clean_author = (author or "Unknown Author").strip() or "Unknown Author"
+    if not clean_title:
+        return
+
+    db = SessionLocal()
+    try:
+        resolved_desc = (description or "").strip()
+        resolved_thumb = _to_https(thumbnail)
+        resolved_preview = _to_https(preview_link)
+
+        if not resolved_desc or not resolved_thumb or not resolved_preview:
+            gb_desc, gb_thumb, gb_preview = _resolve_book_description(
+                db=db, title=clean_title, author=clean_author
+            )
+            resolved_desc = resolved_desc or gb_desc
+            resolved_thumb = resolved_thumb or gb_thumb
+            resolved_preview = resolved_preview or gb_preview
+
+        existing = (
+            db.query(models.BookRecord)
+            .filter(
+                models.BookRecord.user_id == user_id,
+                func.lower(models.BookRecord.title) == clean_title.lower(),
+            )
+            .first()
+        )
+
+        if existing:
+            if shelf and shelf.strip():
+                existing.shelf = shelf.strip()
+            if resolved_desc and not existing.description:
+                existing.description = resolved_desc
+            if resolved_thumb and not existing.thumbnail:
+                existing.thumbnail = resolved_thumb
+            if resolved_preview and not existing.preview_link:
+                existing.preview_link = resolved_preview
+            record = existing
+        else:
+            record = models.BookRecord(
+                user_id=user_id,
+                title=clean_title,
+                author=clean_author,
+                shelf=(shelf or "to-read").strip(),
+                source="thumbs_up",
+                description=resolved_desc or None,
+                thumbnail=resolved_thumb,
+                preview_link=resolved_preview,
+            )
+            db.add(record)
+
+        book_id = _get_book_id(clean_title, clean_author)
+        if (
+            resolved_desc
+            and not db.query(models.GlobalBookCache).filter_by(id=book_id).first()
+        ):
+            db.add(
+                models.GlobalBookCache(
+                    id=book_id,
+                    title=clean_title,
+                    author=clean_author,
+                    description=resolved_desc,
+                    thumbnail=resolved_thumb,
+                    preview_link=resolved_preview,
+                    embedding=None,
+                )
+            )
+
+        if record.embedding is None:
+            embed_input = (
+                f"Title: {clean_title}. Author: {clean_author}. Shelf: {record.shelf}. "
+                f"Description: {resolved_desc[:600]}"
+                if resolved_desc
+                else f"Title: {clean_title}. Author: {clean_author}. Shelf: {record.shelf}."
+            )
+            try:
+                vectors = _batch_embed_texts([embed_input], api_key=api_key)
+                if vectors:
+                    record.embedding = vectors[0]
+            except Exception as emb_err:
+                print(f"[Warning] Liked book embedding failed for '{clean_title}': {emb_err}")
+
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        print(f"[Error] Background like-book job failed for '{clean_title}': {e}")
+    finally:
+        db.close()
+
+
+@router.post("/like", status_code=status.HTTP_202_ACCEPTED)
+async def like_book(
+    payload: LikeBookRequest,
+    background_tasks: BackgroundTasks,
+    current_user: models.UserRecord = Depends(get_current_user),
+    x_gemini_api_key: Optional[str] = Header(None, description="User's personal Gemini API Key"),
+):
+    clean_title = (payload.title or "").strip()
+    if not clean_title:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Book title is required.",
+        )
+
+    db = SessionLocal()
+    try:
+        existing = (
+            db.query(models.BookRecord)
+            .filter(
+                models.BookRecord.user_id == current_user.id,
+                func.lower(models.BookRecord.title) == clean_title.lower(),
+            )
+            .first()
+        )
+    finally:
+        db.close()
+
+    target_shelf = (
+        payload.shelf.strip()
+        if payload.shelf and payload.shelf.strip()
+        else (existing.shelf if existing and existing.shelf else "to-read")
+    )
+    effective_key = x_gemini_api_key or os.getenv("GEMINI_API_KEY")
+
+    background_tasks.add_task(
+        process_liked_book_in_background,
+        title=clean_title,
+        author=payload.author,
+        user_id=current_user.id,
+        shelf=payload.shelf,
+        description=payload.description,
+        thumbnail=payload.thumbnail,
+        preview_link=payload.preview_link,
+        api_key=effective_key,
+    )
+
+    msg = (
+        f"Already on your '{target_shelf}' shelf — reinforcing in your library memory."
+        if existing
+        else f"Saving '{clean_title}' to your '{target_shelf}' library memory in the background."
+    )
+    return {
+        "status": "accepted",
+        "title": clean_title,
+        "shelf": target_shelf,
+        "already_in_library": bool(existing),
+        "message": msg,
     }

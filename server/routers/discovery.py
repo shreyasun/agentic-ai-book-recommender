@@ -6,6 +6,7 @@ from google.genai import types
 
 from server.services import get_db, get_gemini_client
 from server.google_books import search_google_books
+from server.auth import get_current_user
 from server import models
 
 router = APIRouter(prefix="/api/v1/books", tags=["books"])
@@ -15,11 +16,12 @@ def search_library(
     query: str = Query(..., description="Search your personal library"),
     shelf_filter: str = Query("to-read", description="Filter by shelf: to-read, read, currently-reading, or all"),
     limit: int = Query(5),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.UserRecord = Depends(get_current_user),
 ):
     """Searches the user's personal PostgreSQL/pgvector library using semantic similarity."""
     client = get_gemini_client()
-    user_id = "default_user"
+    user_id = current_user.id
     
     try:
         # 1. Embed query
@@ -84,7 +86,8 @@ def _get_book_id(title: str, author: str) -> str:
 def discover_global_books(
     query: str = Query(..., description="Describe the vibe or topic for global book recommendations"),
     limit: int = Query(3, description="Number of books to return"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.UserRecord = Depends(get_current_user),
 ):
     """
     Fetches global candidates from Google Books API, embeds/caches them on-demand, 

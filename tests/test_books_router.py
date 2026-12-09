@@ -7,6 +7,7 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from server import models
+from server.auth import get_current_user
 from server.main import app
 from server.routers import books as books_router
 
@@ -108,13 +109,21 @@ class TestUploadEndpointsAndBackgroundIngestion(unittest.TestCase):
     def setUp(self):
         with books_router.UPLOAD_PROGRESS_LOCK:
             books_router.UPLOAD_PROGRESS.clear()
+        self.current_user = models.UserRecord(
+            id="u1",
+            email="u1@example.com",
+            name="U1",
+            password_hash="scrypt$00$00",
+        )
+        app.dependency_overrides[get_current_user] = lambda: self.current_user
 
     def tearDown(self):
+        app.dependency_overrides.clear()
         with books_router.UPLOAD_PROGRESS_LOCK:
             books_router.UPLOAD_PROGRESS.clear()
 
     def test_upload_status_idle_and_percent_calculation(self):
-        res_idle = self.client.get("/api/v1/books/upload/status", params={"user_id": "u1"})
+        res_idle = self.client.get("/api/v1/books/upload/status")
         self.assertEqual(res_idle.status_code, 200)
         self.assertEqual(
             res_idle.json(),
@@ -129,7 +138,7 @@ class TestUploadEndpointsAndBackgroundIngestion(unittest.TestCase):
             message="Enriching 3 of 4 books...",
             filename="gr.csv",
         )
-        res_active = self.client.get("/api/v1/books/upload/status", params={"user_id": "u1"})
+        res_active = self.client.get("/api/v1/books/upload/status")
         self.assertEqual(res_active.status_code, 200)
         body = res_active.json()
         self.assertEqual(body["status"], "processing")
@@ -137,26 +146,28 @@ class TestUploadEndpointsAndBackgroundIngestion(unittest.TestCase):
         self.assertEqual(body["filename"], "gr.csv")
 
         books_router._set_upload_progress("u1", status="completed", processed=10, total=5)
-        res_capped = self.client.get("/api/v1/books/upload/status", params={"user_id": "u1"})
+        res_capped = self.client.get("/api/v1/books/upload/status")
         self.assertEqual(res_capped.json()["percent"], 100)
 
     @patch("server.routers.books.process_csv_in_background")
     def test_upload_invalid_extension_does_not_set_processing_status(self, mock_bg):
+        self.current_user.id = "bad_user"
         res = self.client.post(
-            "/api/v1/books/upload?user_id=bad_user",
+            "/api/v1/books/upload",
             files={"file": ("notes.txt", b"hello", "text/plain")},
         )
         self.assertEqual(res.status_code, 400)
         mock_bg.assert_not_called()
 
-        status_res = self.client.get("/api/v1/books/upload/status", params={"user_id": "bad_user"})
+        status_res = self.client.get("/api/v1/books/upload/status")
         self.assertEqual(status_res.json()["status"], "idle")
 
     @patch("server.routers.books.process_csv_in_background")
     def test_upload_csv_schedules_background_task_with_header_key(self, mock_bg):
+        self.current_user.id = "shreya"
         csv_bytes = b"Title,Author,Exclusive Shelf,My Rating\nDune,Frank Herbert,to-read,5\n"
         res = self.client.post(
-            "/api/v1/books/upload?user_id=shreya",
+            "/api/v1/books/upload",
             headers={"X-Gemini-API-Key": "user-header-key"},
             files={"file": ("LIBRARY.CSV", csv_bytes, "text/csv")},
         )
@@ -240,7 +251,7 @@ class TestUploadEndpointsAndBackgroundIngestion(unittest.TestCase):
         mock_db.commit.assert_called_once()
         mock_db.close.assert_called_once()
 
-        status_res = self.client.get("/api/v1/books/upload/status", params={"user_id": "u1"})
+        status_res = self.client.get("/api/v1/books/upload/status")
         self.assertEqual(status_res.json()["status"], "completed")
         self.assertEqual(status_res.json()["processed"], 2)
         self.assertEqual(status_res.json()["total"], 2)
@@ -257,9 +268,136 @@ class TestUploadEndpointsAndBackgroundIngestion(unittest.TestCase):
         mock_db.rollback.assert_called_once()
         mock_db.close.assert_called_once()
 
-        status_res = self.client.get("/api/v1/books/upload/status", params={"user_id": "u_err"})
+        self.current_user.id = "u_err"
+        status_res = self.client.get("/api/v1/books/upload/status")
         self.assertEqual(status_res.json()["status"], "error")
         self.assertIn("db exploded", status_res.json()["message"])
+
+
+class TestLikeBookEndpointAndBackgroundJob(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(app)
+
+    def setUp(self):
+        self.current_user = models.UserRecord(
+            id="reader-like-1",
+            email="reader@example.com",
+            name="Reader",
+            password_hash="scrypt$00$00",
+        )
+        app.dependency_overrides[get_current_user] = lambda: self.current_user
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def test_like_book_requires_non_empty_title(self):
+        res = self.client.post("/api/v1/books/like", json={"title": "   "})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("required", res.json()["detail"])
+
+    @patch("server.routers.books.process_liked_book_in_background")
+    @patch("server.routers.books.SessionLocal")
+    def test_like_book_schedules_background_job_for_new_and_existing_books(
+        self, mock_session_local, mock_bg
+    ):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+
+        # New discovery -> defaults to to-read
+        mock_db.query.return_value.filter.return_value.first.return_value = None
+        res_new = self.client.post(
+            "/api/v1/books/like",
+            headers={"X-Gemini-API-Key": "user-key"},
+            json={"title": "Dark Matter", "author": "Blake Crouch"},
+        )
+        self.assertEqual(res_new.status_code, 202)
+        body_new = res_new.json()
+        self.assertEqual(body_new["shelf"], "to-read")
+        self.assertFalse(body_new["already_in_library"])
+        self.assertIn("to-read", body_new["message"])
+        mock_bg.assert_called_once()
+        self.assertEqual(mock_bg.call_args.kwargs["user_id"], "reader-like-1")
+        self.assertEqual(mock_bg.call_args.kwargs["api_key"], "user-key")
+
+        # Existing book on 'read' shelf -> preserves 'read'
+        mock_bg.reset_mock()
+        mock_db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(
+            shelf="read"
+        )
+        res_existing = self.client.post(
+            "/api/v1/books/like",
+            json={"title": "Dune", "author": "Frank Herbert"},
+        )
+        self.assertEqual(res_existing.status_code, 202)
+        body_existing = res_existing.json()
+        self.assertEqual(body_existing["shelf"], "read")
+        self.assertTrue(body_existing["already_in_library"])
+        self.assertIn("read", body_existing["message"])
+
+    @patch("server.agents.librarian._batch_embed_texts", return_value=[[0.4, 0.6]])
+    @patch("server.routers.books._resolve_book_description", return_value=("Sci-fi thriller", "https://t", "https://p"))
+    @patch("server.routers.books.SessionLocal")
+    def test_process_liked_book_in_background_creates_and_embeds(
+        self, mock_session_local, _mock_resolve, mock_embed
+    ):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+
+        book_query = MagicMock()
+        book_query.filter.return_value.first.return_value = None
+        cache_query = MagicMock()
+        cache_query.filter_by.return_value.first.return_value = None
+
+        mock_db.query.side_effect = lambda model_cls: (
+            book_query if model_cls is models.BookRecord else cache_query
+        )
+
+        books_router.process_liked_book_in_background(
+            title="Dark Matter",
+            author="Blake Crouch",
+            user_id="reader-like-1",
+            api_key="k1",
+        )
+
+        # Added both BookRecord and GlobalBookCache
+        self.assertEqual(mock_db.add.call_count, 2)
+        added_book = mock_db.add.call_args_list[0][0][0]
+        self.assertIsInstance(added_book, models.BookRecord)
+        self.assertEqual(added_book.shelf, "to-read")
+        self.assertEqual(added_book.source, "thumbs_up")
+        self.assertEqual(added_book.embedding, [0.4, 0.6])
+        mock_embed.assert_called_once()
+        mock_db.commit.assert_called_once()
+        mock_db.close.assert_called_once()
+
+    @patch("server.agents.librarian._batch_embed_texts", side_effect=RuntimeError("429 quota"))
+    @patch("server.routers.books.SessionLocal")
+    def test_process_liked_book_commits_even_if_embedding_fails(
+        self, mock_session_local, _mock_embed
+    ):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+
+        book_query = MagicMock()
+        book_query.filter.return_value.first.return_value = None
+        cache_query = MagicMock()
+        cache_query.filter_by.return_value.first.return_value = None
+        mock_db.query.side_effect = lambda model_cls: (
+            book_query if model_cls is models.BookRecord else cache_query
+        )
+
+        books_router.process_liked_book_in_background(
+            title="Gone Girl",
+            author="Gillian Flynn",
+            user_id="reader-like-1",
+            description="Mystery thriller.",
+            thumbnail="https://t",
+            preview_link="https://p",
+        )
+
+        mock_db.commit.assert_called_once()
+        mock_db.close.assert_called_once()
 
 
 if __name__ == "__main__":

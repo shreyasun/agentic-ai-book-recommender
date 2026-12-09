@@ -3,14 +3,16 @@ import os
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 from pydantic import BaseModel
 
+from server import models
 from server.agents.librarian import librarian_agent, run_agent_with_fallback
+from server.auth import get_current_user
 
 APP_NAME = "book_librarian_app"
 
@@ -71,6 +73,7 @@ def _extract_events_data(events) -> tuple[list[str], list[dict], str]:
 @router.post("/chat")
 async def chat_with_librarian(
     request: AgentChatRequest,
+    current_user: models.UserRecord = Depends(get_current_user),
     x_gemini_api_key: Optional[str] = Header(None, description="Optional personal Gemini API Key"),
 ):
     start_time = datetime.now()
@@ -85,20 +88,25 @@ async def chat_with_librarian(
             detail="Gemini API Key is missing. Provide X-Gemini-API-Key or set GEMINI_API_KEY.",
         )
 
-    session_id = request.session_id or f"session_{request.user_id}"
+    user_id = current_user.id
+    raw_session_id = (request.session_id or "default").strip() or "default"
+    adk_session_id = f"{user_id}:{raw_session_id}"
 
     try:
         existing_session = await session_service.get_session(
             app_name=APP_NAME,
-            user_id=request.user_id,
-            session_id=session_id,
+            user_id=user_id,
+            session_id=adk_session_id,
         )
         if not existing_session:
             await session_service.create_session(
                 app_name=APP_NAME,
-                user_id=request.user_id,
-                session_id=session_id,
+                user_id=user_id,
+                session_id=adk_session_id,
+                state={"user_id": user_id},
             )
+        elif isinstance(getattr(existing_session, "state", None), dict):
+            existing_session.state["user_id"] = user_id
 
         content = types.Content(
             role="user",
@@ -107,8 +115,8 @@ async def chat_with_librarian(
 
         events, active_model = await run_agent_with_fallback(
             runner=runner,
-            user_id=request.user_id,
-            session_id=session_id,
+            user_id=user_id,
+            session_id=adk_session_id,
             new_message=content,
             agent=librarian_agent,
         )
@@ -116,8 +124,8 @@ async def chat_with_librarian(
         tools_used, books, reply = _extract_events_data(events)
 
         return {
-            "user_id": request.user_id,
-            "session_id": session_id,
+            "user_id": user_id,
+            "session_id": raw_session_id,
             "model_used": active_model,
             "tools_used": tools_used,
             "books": books,
@@ -133,6 +141,7 @@ async def chat_with_librarian(
 @router.post("/chat/stream")
 async def chat_with_librarian_stream(
     request: AgentChatRequest,
+    current_user: models.UserRecord = Depends(get_current_user),
     x_gemini_api_key: Optional[str] = Header(None, description="Optional personal Gemini API Key"),
 ):
     """Streams the librarian agent response via Server-Sent Events (SSE) with model fallback."""
@@ -147,19 +156,24 @@ async def chat_with_librarian_stream(
             detail="Gemini API Key is missing. Provide X-Gemini-API-Key or set GEMINI_API_KEY.",
         )
 
-    session_id = request.session_id or f"session_{request.user_id}"
+    user_id = current_user.id
+    raw_session_id = (request.session_id or "default").strip() or "default"
+    adk_session_id = f"{user_id}:{raw_session_id}"
 
     existing_session = await session_service.get_session(
         app_name=APP_NAME,
-        user_id=request.user_id,
-        session_id=session_id,
+        user_id=user_id,
+        session_id=adk_session_id,
     )
     if not existing_session:
         await session_service.create_session(
             app_name=APP_NAME,
-            user_id=request.user_id,
-            session_id=session_id,
+            user_id=user_id,
+            session_id=adk_session_id,
+            state={"user_id": user_id},
         )
+    elif isinstance(getattr(existing_session, "state", None), dict):
+        existing_session.state["user_id"] = user_id
 
     content = types.Content(
         role="user",
@@ -170,8 +184,8 @@ async def chat_with_librarian_stream(
         try:
             events, active_model = await run_agent_with_fallback(
                 runner=runner,
-                user_id=request.user_id,
-                session_id=session_id,
+                user_id=user_id,
+                session_id=adk_session_id,
                 new_message=content,
                 agent=librarian_agent,
             )

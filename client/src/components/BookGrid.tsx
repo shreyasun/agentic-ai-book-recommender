@@ -1,14 +1,26 @@
 "use client";
 
 import React from "react";
-import { BookOpen, ExternalLink, Star } from "lucide-react";
+import { BookOpen, Check, ExternalLink, Star, ThumbsUp } from "lucide-react";
 import type { BookCardItem } from "@/types/books";
+
+export function getBookLikeKey(book: Pick<BookCardItem, "title" | "author">): string {
+  return `${book.title.trim().toLowerCase()}::${(book.author || "").trim().toLowerCase()}`;
+}
 
 interface BookGridProps {
   books: BookCardItem[];
+  likedBooks?: Record<string, string>;
+  likeNotice?: string | null;
+  onLikeBook?: (book: BookCardItem) => void;
 }
 
-export function BookGrid({ books }: BookGridProps) {
+export function BookGrid({
+  books,
+  likedBooks = {},
+  likeNotice,
+  onLikeBook,
+}: BookGridProps) {
   return (
     <section className="flex-1 min-w-0 bg-stone-100/70 overflow-y-auto px-6 py-5">
       <div className="max-w-6xl mx-auto">
@@ -18,15 +30,24 @@ export function BookGrid({ books }: BookGridProps) {
               Recommended Books
             </h2>
             <p className="text-xs text-stone-500">
-              Explore your Goodreads matches and new discoveries
+              Explore your Goodreads matches and new discoveries · Click 👍 to
+              save a book to your <span className="font-medium text-stone-700">to-read</span>{" "}
+              library &amp; AI memory (existing shelves like{" "}
+              <span className="font-medium text-stone-700">read</span> are preserved)
             </p>
           </div>
           {books.length > 0 && (
-            <span className="text-xs font-medium text-stone-600 bg-white border border-stone-200 px-2.5 py-1 rounded-full">
+            <span className="text-xs font-medium text-stone-600 bg-white border border-stone-200 px-2.5 py-1 rounded-full shrink-0">
               {books.length} {books.length === 1 ? "pick" : "picks"}
             </span>
           )}
         </div>
+
+        {likeNotice && (
+          <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900">
+            {likeNotice}
+          </div>
+        )}
 
         {books.length === 0 ? (
           <div className="bg-white border border-dashed border-stone-300 rounded-2xl p-10 text-center">
@@ -42,10 +63,21 @@ export function BookGrid({ books }: BookGridProps) {
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
             {books.map((book, idx) => {
+              const likeKey = getBookLikeKey(book);
+              const savedShelf = likedBooks[likeKey];
+              const isLiked = Boolean(savedShelf);
+              const effectiveShelf = book.shelf || savedShelf || null;
+              const normalizedBookShelf = (book.shelf || "")
+                .trim()
+                .toLowerCase()
+                .replace(/^in\s+/, "");
+              const isAlreadyToRead = normalizedBookShelf === "to-read";
+
               const isDiscovery =
-                book.source === "global" ||
-                book.source === "curated_catalog" ||
-                !book.shelf;
+                !effectiveShelf &&
+                (book.source === "global" ||
+                  book.source === "curated_catalog" ||
+                  !book.shelf);
 
               const goodreadsUrl =
                 book.goodreads_url ||
@@ -79,6 +111,10 @@ export function BookGrid({ books }: BookGridProps) {
                     {book.shelf ? (
                       <span className="absolute top-2.5 left-2.5 max-w-[62%] truncate text-[11px] font-medium bg-stone-900/80 text-white backdrop-blur-xs px-2 py-0.5 rounded-md">
                         in {book.shelf}
+                      </span>
+                    ) : savedShelf ? (
+                      <span className="absolute top-2.5 left-2.5 max-w-[68%] truncate text-[11px] font-medium bg-emerald-800/90 text-white backdrop-blur-xs px-2 py-0.5 rounded-md">
+                        Saved to {savedShelf}
                       </span>
                     ) : isDiscovery ? (
                       <span className="absolute top-2.5 left-2.5 text-[11px] font-medium bg-amber-900/85 text-amber-50 backdrop-blur-xs px-2 py-0.5 rounded-md">
@@ -128,6 +164,48 @@ export function BookGrid({ books }: BookGridProps) {
                           <span>View on Google Books</span>
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
+                      )}
+
+                      {onLikeBook && !isAlreadyToRead && (
+                        <button
+                          type="button"
+                          disabled={isLiked}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onLikeBook(book);
+                          }}
+                          title={
+                            book.shelf
+                              ? `Save thumbs-up to your '${book.shelf}' library & AI memory`
+                              : "Save this book to your 'to-read' library & AI memory"
+                          }
+                          aria-label={
+                            isLiked
+                              ? `Saved ${book.title} to ${savedShelf} memory`
+                              : `Thumbs up ${book.title} to save to library memory`
+                          }
+                          className={`mt-1 inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                            isLiked
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-800 cursor-default"
+                              : "border-stone-200 bg-stone-50 text-stone-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900"
+                          }`}
+                        >
+                          {isLiked ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Saved in {savedShelf} memory</span>
+                            </>
+                          ) : (
+                            <>
+                              <ThumbsUp className="w-3.5 h-3.5" />
+                              <span>
+                                {book.shelf
+                                  ? `Like (keep in ${book.shelf})`
+                                  : "Add to to-read"}
+                              </span>
+                            </>
+                          )}
+                        </button>
                       )}
                     </div>
                   </div>

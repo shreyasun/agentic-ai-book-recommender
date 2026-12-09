@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from server.routers import books, discovery, agent
+from server.routers import auth, books, discovery, agent
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(title="Book Recommendation System", version="1.0.0")
@@ -12,6 +12,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router)
 app.include_router(books.router)
 app.include_router(discovery.router)
 app.include_router(agent.router)

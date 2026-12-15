@@ -108,8 +108,63 @@ export default function HomePage() {
     setBooks([]);
     setUploadProgress(null);
     setLikedBooks({});
+    setDislikedBooks({});
     setLikeNotice(null);
     setSessionId(`session_${crypto.randomUUID()}`);
+  }
+
+  const [dislikedBooks, setDislikedBooks] = useState<Record<string, boolean>>({});
+
+  async function handleDislikeBook(book: BookCardItem) {
+    const key = getBookLikeKey(book);
+    if (dislikedBooks[key]) return;
+
+    setDislikedBooks((prev) => ({ ...prev, [key]: true }));
+    setLikeNotice(`Won't recommend "${book.title}" again.`);
+
+    try {
+      const response = await authFetch("/api/v1/books/dislike", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: book.title,
+          author: book.author || "Unknown Author",
+          description: book.description ?? null,
+          thumbnail: book.thumbnail ?? null,
+          preview_link: book.preview_link ?? null,
+        }),
+      });
+
+      if (response.status === 401) {
+        setStoredAuthToken(null);
+        setAuthUser(null);
+        return;
+      }
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          typeof data?.detail === "string"
+            ? data.detail
+            : `Failed to dislike book (${response.status})`
+        );
+      }
+
+      if (typeof data?.message === "string" && data.message) {
+        setLikeNotice(data.message);
+      }
+    } catch (err) {
+      setDislikedBooks((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setLikeNotice(
+        err instanceof Error
+          ? `Could not save dislike preference: ${err.message}`
+          : "Could not save dislike preference."
+      );
+    }
   }
 
   async function handleLikeBook(book: BookCardItem) {
@@ -454,6 +509,8 @@ export default function HomePage() {
               likedBooks={likedBooks}
               likeNotice={likeNotice}
               onLikeBook={handleLikeBook}
+              dislikedBooks={dislikedBooks}
+              onDislikeBook={handleDislikeBook}
             />
         </div>
       </main>

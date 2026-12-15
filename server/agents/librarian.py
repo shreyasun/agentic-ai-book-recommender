@@ -169,7 +169,7 @@ def _async_persist_cache(records_to_save: list[dict]):
 class _CandidateBook(BaseModel):
     title: str
     author: str
-    description: str = Field(description="Brief 1-2 sentence hook or summary")
+    description: str = Field(default="", description="Brief 1-2 sentence hook or summary")
 
 
 class _CandidateBookList(BaseModel):
@@ -186,7 +186,9 @@ def _generate_candidate_books(
     client = get_gemini_client(api_key=api_key)
     prompt = (
         f"Suggest {limit} real published books that match this topic, mood, or query: '{query}'. "
-        "Return only real, recognizable published titles and their accurate author names."
+        "Return only real, recognizable published titles and their accurate author names.\n\n"
+        'Respond ONLY with valid JSON matching this shape: '
+        '{"books": [{"title": "...", "author": "...", "description": "..."}]}'
     )
 
     for model_name in MODEL_FALLBACKS:
@@ -196,9 +198,7 @@ def _generate_candidate_books(
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=_CandidateBookList,
                     temperature=0.2,
-                    thinking_config=types.ThinkingConfig(thinking_budget=0),
                 ),
             )
             data = _CandidateBookList.model_validate_json(response.text)
@@ -217,11 +217,11 @@ def _generate_candidate_books(
                     "source": "curated_catalog",
                 }
                 for b in data.books
+                if (b.title or "").strip()
             ]
         except Exception as e:
             print(f"[Warning] Candidate generation failed on '{model_name}': {e}")
-            if not _is_retryable_model_error(e):
-                break
+            continue
 
     return []
 
@@ -276,6 +276,7 @@ def _enrich_library_book(db, book: models.BookRecord) -> dict[str, str | None]:
 
     return {"thumbnail": thumb, "preview_link": preview}
 
+
 EXCLUDED_SHELVES = {
     "read",
     "currently-reading",
@@ -283,7 +284,19 @@ EXCLUDED_SHELVES = {
     "did-not-finish",
     "did not finish",
     "dnf",
+    "disliked",
 }
+
+def get_disliked_titles(db, user_id: str) -> set[str]:
+    rows = (
+        db.query(models.BookRecord.title)
+        .filter(
+            models.BookRecord.user_id == user_id,
+            func.lower(func.coalesce(models.BookRecord.shelf, "")) == "disliked",
+        )
+        .all()
+    )
+    return {(t or "").strip().lower() for (t,) in rows if t}
 
 
 def _sql_excluded_shelves() -> list[str]:
@@ -313,6 +326,8 @@ def _wants_finished_or_current_shelves(query: str) -> bool:
             "currently-reading",
             "already read",
             "books i read",
+            "5-star reads",
+            "5 star reads",
             "finished",
         )
     )
@@ -345,13 +360,17 @@ def search_my_library(
 
         q_lower = query.strip().lower()
         rating_keywords = (
-            "highest-rated",
-            "highest rated",
             "top rated",
             "top-rated",
+            "highest rated",
+            "highest-rated",
+            "best rated",
+            "best-rated",
             "5-star",
             "5 star",
-            "best rated",
+            "4-star",
+            "4 star",
+            "rated",
             "favorite",
             "favourites",
             "favorites",
@@ -379,6 +398,7 @@ def search_my_library(
                 q = db.query(models.BookRecord).filter(
                     models.BookRecord.user_id == user_id,
                     models.BookRecord.rating.isnot(None),
+                    models.BookRecord.rating > 0,
                 )
                 if min_rating is not None:
                     q = q.filter(models.BookRecord.rating >= min_rating)
@@ -399,11 +419,32 @@ def search_my_library(
             if not books:
                 books = _run_rating_query("all", None)
 
+            # Fallback if Goodreads import has NULL/0 ratings on read books
+            if not books:
+                books = (
+                    db.query(models.BookRecord)
+                    .filter(
+                        models.BookRecord.user_id == user_id,
+                        func.lower(func.coalesce(models.BookRecord.shelf, "")) == "read",
+                    )
+                    .order_by(models.BookRecord.id.desc())
+                    .limit(max(limit * 4, 20))
+                    .all()
+                )
+
+            disallowed_for_rating = {
+                "currently-reading",
+                "currently reading",
+                "did-not-finish",
+                "did not finish",
+                "dnf",
+            }
             for book in books:
                 title = (book.title or "").strip()
-                if not title or title.lower() in excluded_titles or _should_exclude_shelf(book.shelf, query):
+                if not title or title.lower() in excluded_titles:
                     continue
-                # Normalize rating (1-5) into a 0.5-1.0 score so downstream callers see a clean score
+                if _normalize_shelf(book.shelf) in disallowed_for_rating:
+                    continue
                 norm_score = 0.5 + (((book.rating or 4) - 1) / 4.0) * 0.5
                 matches.append(_format_book(book, norm_score))
                 if len(matches) >= limit:
@@ -429,7 +470,11 @@ def search_my_library(
                 )
             if shelf and shelf.strip().lower() != "all":
                 q = q.filter(models.BookRecord.shelf.ilike(shelf.strip()))
-            kw_rows = q.order_by(models.BookRecord.rating.desc().nullslast(), models.BookRecord.id.desc()).limit(max(limit * 6, 30)).all()
+            kw_rows = (
+                q.order_by(models.BookRecord.rating.desc().nullslast(), models.BookRecord.id.desc())
+                .limit(max(limit * 6, 30))
+                .all()
+            )
 
             scored_kw: list[tuple[int, models.BookRecord]] = []
             for book in kw_rows:
@@ -499,6 +544,7 @@ def search_my_library(
     finally:
         db.close()
 
+
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
     import math
     if not vec_a or not vec_b or len(vec_a) != len(vec_b):
@@ -529,7 +575,7 @@ def find_similar_global_books(
     user_id = _resolve_user_id(tool_context, user_id)
     db = SessionLocal()
     try:
-        effective_key = api_key or os.getenv("GEMINI_API_KEY")
+        effective_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
         raw_books = search_google_books(
             query=query.strip(), max_results=max(limit * 5, 25)
         )
@@ -546,6 +592,9 @@ def find_similar_global_books(
             .filter(models.BookRecord.user_id == user_id)
             .all()
         )
+
+        disliked_titles = get_disliked_titles(db, user_id)
+
         library_pairs = {
             ((t or "").strip().lower(), (a or "").strip().lower())
             for t, a in existing_library
@@ -576,7 +625,6 @@ def find_similar_global_books(
         if not book_map:
             return {"query": query, "candidates": []}
 
-        # Prefer candidates that have descriptions since descriptions carry plot/theme signal
         quality_pool = [b for b in book_map.values() if (b.get("description") or "").strip()]
         pool = quality_pool if len(quality_pool) >= limit else list(book_map.values())
 
@@ -616,10 +664,8 @@ def find_similar_global_books(
                 scored_pool.sort(key=lambda pair: pair[0], reverse=True)
                 above_threshold = [pair for pair in scored_pool if pair[0] >= min_similarity]
 
-                # Use thresholded matches if enough pass; otherwise fall back to top-scored candidates
                 ranked_pairs = above_threshold if above_threshold else scored_pool[: max(limit * 2, 10)]
 
-                # Light tie-break jitter only among candidates within 0.02 similarity at the top
                 top_slice = ranked_pairs[: max(limit * 2, 10)]
                 if len(top_slice) > 1:
                     best_sim = top_slice[0][0]
@@ -633,7 +679,6 @@ def find_similar_global_books(
                 selected_with_scores = ordered_pairs[:limit]
 
         if not selected_with_scores:
-            # Fallback if embedding failed or was rate-limited
             top_window = pool[: max(limit * 2, 10)]
             random.shuffle(top_window)
             selected_with_scores = [(0.0, b) for b in top_window[:limit]]
@@ -836,9 +881,12 @@ librarian_agent = Agent(
         "include valid library matches under '**From Your Goodreads Library:**' (0 to 4 books—omit this section completely if 0 library books truly match the user's constraints) "
         "and fill the rest up to 8 total books from '**New Discoveries:**'. "
         "4) If the user specifically asks only about their shelves/TBR, call ONLY search_my_library(limit=8). "
-        "5) If the user specifically asks for books outside their library, call ONLY find_similar_global_books(limit=8). "
+        "5) If the user asks for books outside their library: "
+        "   - If they reference their own books, shelves, favorites, or ratings (e.g., 'similar to my 5-star reads' or 'highest-rated books'), "
+        "FIRST call search_my_library(query=..., shelf='read', limit=6) to inspect their favorites, THEN call find_similar_global_books(query=..., limit=8) using those titles/authors/themes, and present ONLY the New Discoveries. "
+        "   - Otherwise, call ONLY find_similar_global_books(limit=8). "
         "6) When updating a shelf or rating, call ONLY update_book_status. "
-        "7) Never recommend books on 'read', 'currently-reading', or 'did-not-finish' shelves unless explicitly asked. "
+        "7) Never recommend books on 'read', 'currently-reading', 'did-not-finish', or 'disliked' shelves unless explicitly asked. "
         "8) Keep descriptions to 1-2 crisp sentences per book and never repeat books already shown in this session. "
         "9) Have a bias towards modern authors / books and popular books"
     ),

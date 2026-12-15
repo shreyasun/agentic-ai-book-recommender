@@ -4,19 +4,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app
 
-WORKDIR /app
+WORKDIR /app/server
 
-# Install system dependencies needed by common Python packages (e.g., psycopg / build tools)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY server/requirements.txt ./server/requirements.txt
+COPY requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r server/requirements.txt
+    && pip install --no-cache-dir -r requirements.txt
 
-COPY server ./server
+COPY . /app/server
 
-EXPOSE 8000
+EXPOSE 8080
 
-CMD ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn server.main:app --host 0.0.0.0 --port ${PORT:-8080}"]

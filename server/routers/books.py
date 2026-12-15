@@ -560,3 +560,110 @@ async def like_book(
         "already_in_library": bool(existing),
         "message": msg,
     }
+
+class DislikeBookRequest(BaseModel):
+    title: str
+    author: str | None = None
+    description: str | None = None
+    thumbnail: str | None = None
+    preview_link: str | None = None
+
+
+def process_disliked_book_in_background(
+    *,
+    title: str,
+    author: str | None,
+    user_id: str,
+    description: str | None,
+    thumbnail: str | None,
+    preview_link: str | None,
+) -> None:
+    db = SessionLocal()
+    try:
+        clean_author = (author or "").strip() or None
+        existing = (
+            db.query(models.BookRecord)
+            .filter(
+                models.BookRecord.user_id == user_id,
+                func.lower(models.BookRecord.title) == title.lower(),
+            )
+            .first()
+        )
+
+        if existing:
+            existing.shelf = "disliked"
+            existing.source = "thumbs_down"
+            if clean_author:
+                existing.author = clean_author
+            if description:
+                existing.description = description
+            if thumbnail:
+                existing.thumbnail = thumbnail
+            if preview_link:
+                existing.preview_link = preview_link
+        else:
+            db.add(
+                models.BookRecord(
+                    user_id=user_id,
+                    title=title,
+                    author=clean_author,
+                    shelf="disliked",
+                    source="thumbs_down",
+                    description=description,
+                    thumbnail=thumbnail,
+                    preview_link=preview_link,
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
+@router.post("/dislike", status_code=status.HTTP_202_ACCEPTED)
+async def dislike_book(
+    payload: DislikeBookRequest,
+    background_tasks: BackgroundTasks,
+    current_user: models.UserRecord = Depends(get_current_user),
+):
+    clean_title = (payload.title or "").strip()
+    if not clean_title:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Book title is required.",
+        )
+
+    db = SessionLocal()
+    try:
+        existing = (
+            db.query(models.BookRecord)
+            .filter(
+                models.BookRecord.user_id == current_user.id,
+                func.lower(models.BookRecord.title) == clean_title.lower(),
+            )
+            .first()
+        )
+    finally:
+        db.close()
+
+    background_tasks.add_task(
+        process_disliked_book_in_background,
+        title=clean_title,
+        author=payload.author,
+        user_id=current_user.id,
+        description=payload.description,
+        thumbnail=payload.thumbnail,
+        preview_link=payload.preview_link,
+    )
+
+    msg = (
+        f"Updated '{clean_title}' so we won't recommend it again."
+        if existing and existing.shelf == "disliked"
+        else f"Marking '{clean_title}' as disliked so we won't recommend it again."
+    )
+    return {
+        "status": "accepted",
+        "title": clean_title,
+        "shelf": "disliked",
+        "already_disliked": bool(existing and existing.shelf == "disliked"),
+        "message": msg,
+    }

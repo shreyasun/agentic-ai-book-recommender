@@ -1,0 +1,13 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-f"
+      - "client/Dockerfile"
+      - "--build-arg"
+      - "NEXT_PUBLIC_API_BASE_URL=$_NEXT_PUBLIC_API_BASE_URL"
+      - "-t"
+      - "gcr.io/$PROJECT_ID/book-recommender-web"
+      - "."
+images:
+  - "gcr.io/$PROJECT_ID/book-recommender-web"

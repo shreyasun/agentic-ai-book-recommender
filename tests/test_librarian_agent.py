@@ -180,9 +180,9 @@ class TestSearchMyLibraryTool(unittest.TestCase):
         books = [
             SimpleNamespace(
                 id=1,
-                title="Already Read",
+                title="Currently Reading Book",
                 author="Author 1",
-                shelf="read",
+                shelf="currently-reading",
                 rating=5,
                 thumbnail="https://t1",
                 preview_link="https://p1",
@@ -200,7 +200,7 @@ class TestSearchMyLibraryTool(unittest.TestCase):
                 id=3,
                 title="Piranesi",
                 author="Susanna Clarke",
-                shelf="to-read",
+                shelf="read",
                 rating=5,
                 thumbnail="http://t3",
                 preview_link="http://p3",
@@ -323,6 +323,9 @@ class TestFindSimilarGlobalBooksTool(unittest.TestCase):
         book_query = MagicMock()
         book_query.filter.return_value.all.return_value = [("Dune", "Frank Herbert")]
 
+        disliked_query = MagicMock()
+        disliked_query.filter.return_value.all.return_value = []
+
         long_desc = "A" * 250
         cached_id = librarian._get_book_id("Cached Pick", "Author Two")
         cache_query = MagicMock()
@@ -331,6 +334,8 @@ class TestFindSimilarGlobalBooksTool(unittest.TestCase):
         def query_side_effect(*entities):
             if entities[0] is models.GlobalBookCache:
                 return cache_query
+            if len(entities) == 1 and entities[0] is models.BookRecord.title:
+                return disliked_query
             return book_query
 
         mock_db.query.side_effect = query_side_effect
@@ -492,6 +497,109 @@ class TestUpdateBookStatusTool(unittest.TestCase):
         self.assertFalse(res["updated"])
         self.assertIn("Failed to update book status", res["error"])
         mock_db.rollback.assert_called_once()
+        mock_db.close.assert_called_once()
+
+
+class TestDislikedTitlesAndFallbacks(unittest.TestCase):
+    def test_get_disliked_titles_normalizes_and_skips_empty(self):
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.all.return_value = [
+            ("  Dune  ",),
+            ("",),
+            (None,),
+            ("Project Hail Mary",),
+        ]
+        res = librarian.get_disliked_titles(mock_db, "user-1")
+        self.assertEqual(res, {"dune", "project hail mary"})
+
+    @patch("server.agents.librarian.SessionLocal")
+    def test_rating_query_falls_back_to_read_books_when_no_rated_books(self, mock_session_local):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+
+        read_book = SimpleNamespace(
+            id=10,
+            title="Unrated Read",
+            author="Author A",
+            shelf="read",
+            rating=None,
+            thumbnail="https://t",
+            preview_link="https://p",
+        )
+
+        rating_chain = MagicMock()
+        rating_chain.filter.return_value = rating_chain
+        rating_chain.order_by.return_value.limit.return_value.all.side_effect = [
+            [],  # initial rated >= 4
+            [],  # all rated fallback
+            [read_book],  # unrated read fallback
+        ]
+        mock_db.query.return_value.filter.return_value = rating_chain
+
+        res = librarian.search_my_library("my 5-star reads", limit=3)
+        self.assertEqual(len(res["matches"]), 1)
+        self.assertEqual(res["matches"][0]["title"], "Unrated Read")
+        mock_db.close.assert_called_once()
+
+    @patch("server.agents.librarian.get_gemini_client")
+    @patch("server.agents.librarian.MODEL_FALLBACKS", ["m1", "m2"])
+    def test_generate_candidate_books_returns_empty_when_all_models_fail(self, mock_get_client):
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = RuntimeError("quota exceeded")
+        mock_get_client.return_value = mock_client
+
+        res = librarian._generate_candidate_books("cozy fantasy", limit=3, api_key="k")
+        self.assertEqual(res, [])
+        self.assertEqual(mock_client.models.generate_content.call_count, 2)
+
+    @patch("server.agents.librarian.threading.Thread")
+    @patch("server.agents.librarian.SessionLocal")
+    def test_async_persist_cache_inserts_uncached_and_skips_existing(
+        self, mock_session_local, mock_thread_cls
+    ):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+        mock_db.query.return_value.filter_by.return_value.first.side_effect = [
+            SimpleNamespace(id="existing-id"),
+            None,
+        ]
+
+        # Execute the target function synchronously when Thread(...) is instantiated
+        def run_sync(*, target, daemon):
+            t = MagicMock()
+            t.start.side_effect = target
+            return t
+
+        mock_thread_cls.side_effect = run_sync
+
+        librarian._async_persist_cache(
+            [
+                {
+                    "id": "existing-id",
+                    "title": "Already Cached",
+                    "author": "Author 1",
+                    "description": "D1",
+                    "thumbnail": "T1",
+                    "preview_link": "P1",
+                    "embedding": [0.1],
+                },
+                {
+                    "id": "new-id",
+                    "title": "Brand New",
+                    "author": "Author 2",
+                    "description": "D2",
+                    "thumbnail": "T2",
+                    "preview_link": "P2",
+                    "embedding": [0.2],
+                },
+            ]
+        )
+
+        mock_db.add.assert_called_once()
+        added = mock_db.add.call_args[0][0]
+        self.assertIsInstance(added, models.GlobalBookCache)
+        self.assertEqual(added.id, "new-id")
+        mock_db.commit.assert_called_once()
         mock_db.close.assert_called_once()
 
 

@@ -400,5 +400,117 @@ class TestLikeBookEndpointAndBackgroundJob(unittest.TestCase):
         mock_db.close.assert_called_once()
 
 
+class TestDislikeBookEndpointAndBackgroundJob(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(app)
+
+    def setUp(self):
+        app.dependency_overrides[get_current_user] = lambda: models.UserRecord(
+            id="reader-dislike-1",
+            email="reader@example.com",
+            name="Reader",
+            password_hash="scrypt$00$00",
+        )
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def test_dislike_book_requires_non_empty_title(self):
+        res = self.client.post("/api/v1/books/dislike", json={"title": "   "})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("title is required", res.json()["detail"])
+
+    @patch("server.routers.books.process_disliked_book_in_background")
+    @patch("server.routers.books.SessionLocal")
+    def test_dislike_book_schedules_background_job_for_new_and_already_disliked(
+        self, mock_session_local, mock_bg
+    ):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+        mock_db.query.return_value.filter.return_value.first.side_effect = [
+            None,
+            SimpleNamespace(id=12, shelf="disliked"),
+        ]
+
+        res_new = self.client.post(
+            "/api/v1/books/dislike",
+            json={
+                "title": "Bad Book",
+                "author": "Some Author",
+                "description": "Not for me",
+            },
+        )
+        self.assertEqual(res_new.status_code, 202)
+        self.assertFalse(res_new.json()["already_disliked"])
+        self.assertEqual(res_new.json()["shelf"], "disliked")
+        self.assertIn("Marking 'Bad Book'", res_new.json()["message"])
+        mock_bg.assert_called_once()
+
+        res_existing = self.client.post(
+            "/api/v1/books/dislike",
+            json={"title": "Bad Book", "author": "Some Author"},
+        )
+        self.assertEqual(res_existing.status_code, 202)
+        self.assertTrue(res_existing.json()["already_disliked"])
+        self.assertIn("Updated 'Bad Book'", res_existing.json()["message"])
+        self.assertEqual(mock_bg.call_count, 2)
+
+    @patch("server.routers.books.SessionLocal")
+    def test_process_disliked_book_in_background_creates_and_updates(
+        self, mock_session_local
+    ):
+        mock_db = MagicMock()
+        mock_session_local.return_value = mock_db
+        mock_db.query.return_value.filter.return_value.first.return_value = None
+
+        books_router.process_disliked_book_in_background(
+            title="New Dislike",
+            author="  Author X  ",
+            user_id="reader-dislike-1",
+            description="Too slow",
+            thumbnail="https://thumb",
+            preview_link="https://preview",
+        )
+
+        mock_db.add.assert_called_once()
+        added_book = mock_db.add.call_args[0][0]
+        self.assertIsInstance(added_book, models.BookRecord)
+        self.assertEqual(added_book.shelf, "disliked")
+        self.assertEqual(added_book.source, "thumbs_down")
+        self.assertEqual(added_book.author, "Author X")
+        mock_db.commit.assert_called_once()
+        mock_db.close.assert_called_once()
+
+        # Now test updating an existing book record
+        mock_db2 = MagicMock()
+        mock_session_local.return_value = mock_db2
+        existing = models.BookRecord(
+            user_id="reader-dislike-1",
+            title="Existing Book",
+            author="Old Author",
+            shelf="to-read",
+            source="csv_import",
+        )
+        mock_db2.query.return_value.filter.return_value.first.return_value = existing
+
+        books_router.process_disliked_book_in_background(
+            title="Existing Book",
+            author="Updated Author",
+            user_id="reader-dislike-1",
+            description="Updated desc",
+            thumbnail=None,
+            preview_link=None,
+        )
+
+        mock_db2.add.assert_not_called()
+        self.assertEqual(existing.shelf, "disliked")
+        self.assertEqual(existing.source, "thumbs_down")
+        self.assertEqual(existing.author, "Updated Author")
+        self.assertEqual(existing.description, "Updated desc")
+        mock_db2.commit.assert_called_once()
+        mock_db2.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

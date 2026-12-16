@@ -34,6 +34,69 @@ class TestPasswordAndJwtHelpers(unittest.TestCase):
             with self.assertRaises(Exception):
                 auth.decode_access_token(expired)
 
+    def test_normalize_email_and_extract_token_from_request(self):
+        self.assertEqual(auth.normalize_email("  Reader@Example.COM "), "reader@example.com")
+
+        req_bearer = SimpleNamespace(
+            headers={"Authorization": "Bearer my-bearer-token"},
+            cookies={auth.COOKIE_NAME: "cookie-token"},
+        )
+        self.assertEqual(auth.extract_token_from_request(req_bearer), "my-bearer-token")
+
+        req_cookie = SimpleNamespace(
+            headers={},
+            cookies={auth.COOKIE_NAME: "cookie-token"},
+        )
+        self.assertEqual(auth.extract_token_from_request(req_cookie), "cookie-token")
+
+        req_empty = SimpleNamespace(headers={}, cookies={})
+        self.assertIsNone(auth.extract_token_from_request(req_empty))
+
+    def test_get_current_user_rejects_invalid_token_and_missing_user(self):
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.return_value = None
+
+        req_no_token = SimpleNamespace(headers={}, cookies={})
+        with self.assertRaises(Exception) as ctx_missing:
+            auth.get_current_user(req_no_token, mock_db)
+        self.assertEqual(ctx_missing.exception.status_code, 401)
+
+        req_bad_token = SimpleNamespace(headers={"Authorization": "Bearer not-a-jwt"}, cookies={})
+        with self.assertRaises(Exception) as ctx_bad:
+            auth.get_current_user(req_bad_token, mock_db)
+        self.assertEqual(ctx_bad.exception.status_code, 401)
+
+        with patch.dict(os.environ, {"AUTH_SECRET_KEY": "unit-test-secret"}, clear=False):
+            valid_token = auth.create_access_token("missing-user", "missing@example.com")
+            req_missing_user = SimpleNamespace(
+                headers={"Authorization": f"Bearer {valid_token}"},
+                cookies={},
+            )
+            with self.assertRaises(Exception) as ctx_user:
+                auth.get_current_user(req_missing_user, mock_db)
+            self.assertEqual(ctx_user.exception.status_code, 401)
+
+    @patch("server.auth.models.UserRecord.__table__.create")
+    def test_ensure_users_table_creates_table_for_real_engine_and_caches(self, mock_create):
+        from sqlalchemy.engine import Engine
+
+        mock_db = MagicMock()
+        mock_engine = MagicMock(spec=Engine)
+        mock_db.get_bind.return_value = mock_engine
+
+        prev_flag = auth._USERS_TABLE_ENSURED
+        auth._USERS_TABLE_ENSURED = False
+        try:
+            auth.ensure_users_table(mock_db)
+            mock_create.assert_called_once_with(bind=mock_engine, checkfirst=True)
+            self.assertTrue(auth._USERS_TABLE_ENSURED)
+
+            # Second call is a no-op because _USERS_TABLE_ENSURED is True
+            auth.ensure_users_table(mock_db)
+            mock_create.assert_called_once()
+        finally:
+            auth._USERS_TABLE_ENSURED = prev_flag
+
 
 class TestAuthRoutesAndEndpointProtection(unittest.TestCase):
     @classmethod
@@ -64,6 +127,10 @@ class TestAuthRoutesAndEndpointProtection(unittest.TestCase):
         )
         self.assertEqual(
             self.client.post("/api/v1/books/like", json={"title": "Dune"}).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post("/api/v1/books/dislike", json={"title": "Dune"}).status_code,
             401,
         )
         self.assertEqual(
@@ -101,6 +168,17 @@ class TestAuthRoutesAndEndpointProtection(unittest.TestCase):
             json={"email": "A@example.com", "password": "password123"},
         )
         self.assertEqual(res_conflict.status_code, 409)
+
+    def test_login_nonexistent_user_returns_401(self):
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.return_value = None
+        app.dependency_overrides[get_db] = lambda: mock_db
+
+        res = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "nobody@example.com", "password": "password123"},
+        )
+        self.assertEqual(res.status_code, 401)
 
     def test_register_login_me_and_logout_flow(self):
         stored_users: dict[str, models.UserRecord] = {}

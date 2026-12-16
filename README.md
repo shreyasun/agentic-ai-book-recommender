@@ -4,12 +4,7 @@ An AI-powered book recommendation web app that combines a conversational Google 
 
 ## Demo
 
-> **[Watch Demo Video](https://your-demo-video-link-here)**
->
-> *Or embed directly on GitHub by dragging and dropping an `.mp4` / `.mov` file here, or using:*
-> ```html
-> <video src="[https://your-demo-video-url.mp4](https://your-demo-video-url.mp4)" controls width="100%"></video>
-> ```
+> <iframe width="560" height="315" src="https://www.youtube.com/watch?v=Ik_Ss-Nl0Ts" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
 
 ---
 

@@ -2,6 +2,10 @@
 
 An AI-powered book recommendation web app that combines a conversational Google ADK librarian agent with semantic vector search (`pgvector`), persistent taste tracking, and external book metadata.
 
+Notes: 
+- There definitely could be errors or issues in how this is working, please feel free to file issues if you see them.
+- This is truly an MVP and I have a LOT of features I'd love to add. Maybe I will someday! I'm always open to suggestions :)
+
 ## Demo
 
 # [![Watch the demo on YouTube](https://www.youtube.com/watch?v=Ik_Ss-Nl0Ts)](https://www.youtube.com/watch?v=Ik_Ss-Nl0Ts)

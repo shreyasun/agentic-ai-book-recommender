@@ -43,11 +43,7 @@ function BookCover({
   savedShelf?: string;
   isDiscovery: boolean;
 }) {
-  const candidates = React.useMemo(
-    () => getCoverCandidates(book),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [book.thumbnail, (book as BookCardItem & { isbn?: string | null }).isbn]
-  );
+  const candidates = React.useMemo(() => getCoverCandidates(book), [book]);
   const [candidateIdx, setCandidateIdx] = React.useState(0);
 
   React.useEffect(() => {

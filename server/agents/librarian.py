@@ -615,6 +615,7 @@ def find_similar_global_books(
                 (norm_title, author.lower()) in library_pairs
                 or norm_title in library_titles
                 or norm_title in excluded_titles
+                or norm_title in disliked_titles
             ):
                 continue
 

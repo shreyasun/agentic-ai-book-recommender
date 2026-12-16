@@ -4,7 +4,7 @@ An AI-powered book recommendation web app that combines a conversational Google 
 
 ## Demo
 
-# [![Watch the demo on YouTube](https://youtube.com)](https://youtube.com)
+# [![Watch the demo on YouTube](https://www.youtube.com/watch?v=Ik_Ss-Nl0Ts)](https://www.youtube.com/watch?v=Ik_Ss-Nl0Ts)
 
 ---
 
